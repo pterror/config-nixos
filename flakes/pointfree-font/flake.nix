@@ -14,16 +14,12 @@
         if builtins.isString x
         then parse x
         else x.pname or (parse x.name);
-      pkgs = import nixpkgs {
-        system = system;
-	config.allowUnfreePredicate = pkg: getName pkg == "unicorn-scribbles-font";
-      };
+      pkgs = import nixpkgs { system = system; };
     in rec {
       pointfree-font = pkgs.stdenv.mkDerivation {
         name = pkgname;
         version = "1.0.0";
 	nativeBuildInputs = with pkgs; [ unzip ];
-	# resized to 125% so it cannot be obtained directly from the source
         src = pkgs.fetchzip {
 	  name = pkgname;
 	  url = "https://dl.dafont.com/dl/?f=pointfree";
@@ -35,7 +31,7 @@
         installPhase = ''
           runHook preInstall
           mkdir -p $out/share/fonts
-          cp $src/pointfree.ttf $out/share/fonts/
+          cp $src/*.ttf $out/share/fonts/
           runHook postInstall
         '';
         meta = {
