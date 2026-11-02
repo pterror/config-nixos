@@ -17,6 +17,16 @@ let
         echo 'verify-store-integrity=false' >> .npmrc
       '';
   });
+  # nixpkgs is behind upstream. The icons are let-bound to the nixpkgs
+  # version's tag, so they stay at that tag.
+  itch = pkgs.itch.overrideAttrs (finalAttrs: old: {
+    version = "26.22.0";
+    src = pkgs.fetchzip {
+      url = "https://github.com/itchio/itch/releases/download/v${finalAttrs.version}/itch-v${finalAttrs.version}-linux-amd64.tar.gz";
+      stripRoot = false;
+      hash = "sha256-thje9qhdG+WuZs8HD9Fvq+sdIRh69bcaZwnZocJntmc=";
+    };
+  });
 in
 {
   imports = [
