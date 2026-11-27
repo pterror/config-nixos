@@ -186,7 +186,6 @@ in
     "nix-command"
     "flakes"
   ];
-  nixpkgs.overlays = [ inputs.wyldfire-nix.overlays.default ];
   nixpkgs.config.allowUnfreePredicate =
     pkg:
     builtins.elem (lib.getName pkg) [
@@ -378,7 +377,7 @@ in
       graphicsmagick
       flatpak
       # session-desktop
-      wyldfire
+      (pkgs.callPackage ./modules/wyldfire.nix {})
       _7zz
       krita
       appimage-run
