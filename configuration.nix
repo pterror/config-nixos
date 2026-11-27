@@ -246,8 +246,16 @@ in
       # Drop once https://github.com/hyprwm/Hyprland/discussions/16621 is fixed
       # upstream: with special workspaces open on two monitors, tiled windows
       # get drawn over floating ones.
+      #
+      # tablet-pad-focus: Hyprland never sends zwp_tablet_pad_v2.enter and
+      # broadcasts pad buttons to every client, which segfaults GTK4 clients
+      # (NULL surface in gdk_surface_handle_event). Reported upstream as
+      # https://github.com/hyprwm/Hyprland/issues/16203, closed unreviewed.
       package = pkgs.hyprland.overrideAttrs (old: {
-        patches = (old.patches or [ ]) ++ [ ./patches/hyprland-special-overdraw.patch ];
+        patches = (old.patches or [ ]) ++ [
+          ./patches/hyprland-special-overdraw.patch
+          ./patches/hyprland-tablet-pad-focus.patch
+        ];
       });
     };
     firefox = import ./modules/firefox.nix args;
@@ -410,7 +418,7 @@ in
       mkCfg = helper.mkUserConfig { inherit username homeDirectory; };
     in
     lib.concatStrings [
-      (mkCfg { path = ".config/hypr/hyprland.conf"; config = ./config/hyprland.nix; inherit args; })
+      (mkCfg { path = ".config/hypr/hyprland.lua"; config = ./config/hyprland.nix; inherit args; })
       (mkCfg { path = ".config/hypr/hypridle.conf"; config = ./config/hypridle.nix; inherit args; })
       (mkCfg { path = ".config/ghostty/config"; config = ./config/ghostty.nix; inherit args; })
       (mkCfg { path = ".config/fish/functions/fish_prompt.fish"; config = ./config/fish_prompt.nix; inherit args; })

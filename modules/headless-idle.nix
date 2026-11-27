@@ -40,6 +40,10 @@ let
 
   # Shared helpers, inlined into each script that needs them.
   common = ''
+    lua_string() {
+      jq -cn --arg value "$1" '$value'
+    }
+
     real_monitors() {
       hyprctl monitors -j | jq -r '.[] | select(.name | startswith("HEADLESS-") | not) | .name'
     }
@@ -81,15 +85,15 @@ let
         continue
       fi
 
-      hyprctl keyword monitor "$new,${cfg.headlessMode},auto,1" >/dev/null
-      hyprctl dispatch moveworkspacetomonitor "$ws $new" >/dev/null
+      hyprctl eval "hl.monitor({ output = $(lua_string "$new"), mode = $(lua_string ${lib.escapeShellArg cfg.headlessMode}), position = \"auto\", scale = 1 })" >/dev/null
+      hyprctl dispatch "hl.dsp.workspace.move({ workspace = $(lua_string "$ws"), monitor = $(lua_string "$new") })" >/dev/null
       printf '%s %s %s\n' "$new" "$ws" "$mon" >> "$park"
     done
 
     # Blank each real panel by name: a bare `dpms off` would also blank the
     # headless outputs, defeating the point.
     for mon in $(real_monitors); do
-      hyprctl dispatch dpms off "$mon" >/dev/null
+      hyprctl dispatch "hl.dsp.dpms({ action = \"off\", monitor = $(lua_string "$mon") })" >/dev/null
     done
   '';
 
@@ -100,14 +104,14 @@ let
     park=${parkState}
 
     for mon in $(real_monitors); do
-      hyprctl dispatch dpms on "$mon" >/dev/null
+      hyprctl dispatch "hl.dsp.dpms({ action = \"on\", monitor = $(lua_string "$mon") })" >/dev/null
     done
 
     [ -f "$park" ] || exit 0
 
     while read -r headless ws orig; do
       [ -n "$headless" ] || continue
-      hyprctl dispatch moveworkspacetomonitor "$ws $orig" >/dev/null
+      hyprctl dispatch "hl.dsp.workspace.move({ workspace = $(lua_string "$ws"), monitor = $(lua_string "$orig") })" >/dev/null
       hyprctl output remove "$headless" >/dev/null
     done < "$park"
 
@@ -149,7 +153,7 @@ let
     if headless-should-park; then
       headless-park
     else
-      hyprctl dispatch dpms off >/dev/null
+      hyprctl dispatch 'hl.dsp.dpms({ action = "off" })' >/dev/null
     fi
   '';
 
@@ -159,7 +163,7 @@ let
     if [ -f ${parkState} ]; then
       headless-restore
     else
-      hyprctl dispatch dpms on >/dev/null
+      hyprctl dispatch 'hl.dsp.dpms({ action = "on" })' >/dev/null
     fi
   '';
 
@@ -172,7 +176,7 @@ let
     if [ -f ${parkState} ]; then
       headless-restore
     else
-      hyprctl dispatch dpms toggle >/dev/null
+      hyprctl dispatch 'hl.dsp.dpms({ action = "toggle" })' >/dev/null
     fi
   '';
 

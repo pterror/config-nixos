@@ -1,0 +1,195 @@
+diff --git a/src/protocols/Tablet.cpp b/src/protocols/Tablet.cpp
+index dc68ee3..705f113 100644
+--- a/src/protocols/Tablet.cpp
++++ b/src/protocols/Tablet.cpp
+@@ -4,9 +4,11 @@
+ #include "../managers/SeatManager.hpp"
+ #include "../managers/input/InputManager.hpp"
+ #include "../helpers/time/Time.hpp"
++#include "../managers/eventLoop/EventLoopManager.hpp"
+ #include "core/Seat.hpp"
+ #include "core/Compositor.hpp"
+ #include <algorithm>
++#include <libinput.h>
+ 
+ CTabletPadStripV2Resource::CTabletPadStripV2Resource(SP<CZwpTabletPadStripV2> resource_, uint32_t id_) : m_id(id_), m_resource(resource_) {
+     if UNLIKELY (!good())
+@@ -308,7 +310,70 @@ void CTabletSeat::sendData() {
+ }
+ 
+ CTabletV2Protocol::CTabletV2Protocol(const wl_interface* iface, const int& ver, const std::string& name) : IWaylandProtocol(iface, ver, name) {
+-    ;
++    // g_pSeatManager does not exist yet when protocols are constructed.
++    g_pEventLoopManager->doLater([this]() { m_keyboardFocusListener = g_pSeatManager->m_events.keyboardFocusChange.listen([this] { updatePadFocus(); }); });
++}
++
++SP<CTablet> CTabletV2Protocol::tabletForPad(SP<CTabletPad> pad) {
++    // A pad and its tablet are separate libinput devices sharing a device group.
++    const auto PADDEV = pad->aq() ? pad->aq()->getLibinputHandle() : nullptr;
++    if (!PADDEV)
++        return nullptr;
++
++    const auto GROUP = libinput_device_get_device_group(PADDEV);
++
++    for (auto const& tw : m_tabletDevices) {
++        const auto TABLET = tw.lock();
++        if (!TABLET || !TABLET->aq())
++            continue;
++
++        const auto TABLETDEV = TABLET->aq()->getLibinputHandle();
++        if (TABLETDEV && libinput_device_get_device_group(TABLETDEV) == GROUP)
++            return TABLET;
++    }
++
++    return nullptr;
++}
++
++void CTabletV2Protocol::updatePadFocus() {
++    const auto SURF = g_pSeatManager ? g_pSeatManager->m_state.keyboardFocus.lock() : nullptr;
++
++    for (auto const& p : m_pads) {
++        if (p->m_inert || p->m_pad.expired())
++            continue;
++
++        SP<CTabletV2Resource> tabletResource;
++        if (SURF && SURF->client() == p->m_resource->client() && !p->m_seat.expired()) {
++            const auto TABLET = tabletForPad(p->m_pad.lock());
++            for (auto const& tab : m_tablets) {
++                if (TABLET && tab->m_tablet == TABLET && !tab->m_inert && tab->m_seat == p->m_seat) {
++                    tabletResource = tab;
++                    break;
++                }
++            }
++        }
++
++        const auto TARGET = tabletResource ? SURF : nullptr;
++        if (p->m_focusedSurf.lock() == TARGET && p->m_focusedTablet.lock() == tabletResource)
++            continue;
++
++        const auto CLIENT = p->m_resource->client();
++
++        // A destroyed surface gets no leave: its wl_resource is gone.
++        if (const auto OLD = p->m_focusedSurf.lock())
++            p->m_resource->sendLeave(g_pSeatManager->nextSerial(g_pSeatManager->seatResourceForClient(CLIENT)), OLD->getResource()->resource());
++
++        p->m_focusedSurf.reset();
++        p->m_focusedTablet.reset();
++
++        if (!TARGET)
++            continue;
++
++        p->m_resource->sendEnter(g_pSeatManager->nextSerial(g_pSeatManager->seatResourceForClient(CLIENT)), tabletResource->m_resource.get(),
++                                 TARGET->getResource()->resource());
++        p->m_focusedSurf   = TARGET;
++        p->m_focusedTablet = tabletResource;
++    }
+ }
+ 
+ void CTabletV2Protocol::bindManager(wl_client* client, void* data, uint32_t ver, uint32_t id) {
+@@ -362,6 +427,7 @@ void CTabletV2Protocol::onGetSeat(CZwpTabletManagerV2* pMgr, uint32_t id, wl_res
+ 
+     RESOURCE->m_self = RESOURCE;
+     RESOURCE->sendData();
++    updatePadFocus();
+ }
+ 
+ void CTabletV2Protocol::registerDevice(SP<CTablet> tablet) {
+@@ -370,6 +436,7 @@ void CTabletV2Protocol::registerDevice(SP<CTablet> tablet) {
+     }
+ 
+     m_tabletDevices.emplace_back(tablet);
++    updatePadFocus();
+ }
+ 
+ void CTabletV2Protocol::registerDevice(SP<CTabletTool> tool) {
+@@ -386,6 +453,7 @@ void CTabletV2Protocol::registerDevice(SP<CTabletPad> pad) {
+     }
+ 
+     m_padDevices.emplace_back(pad);
++    updatePadFocus();
+ }
+ 
+ void CTabletV2Protocol::unregisterDevice(SP<CTablet> tablet) {
+@@ -396,6 +464,7 @@ void CTabletV2Protocol::unregisterDevice(SP<CTablet> tablet) {
+         }
+     }
+     std::erase_if(m_tabletDevices, [tablet](const auto& e) { return e.expired() || e == tablet; });
++    updatePadFocus();
+ }
+ 
+ void CTabletV2Protocol::unregisterDevice(SP<CTabletTool> tool) {
+@@ -453,6 +522,8 @@ void CTabletV2Protocol::recheckRegisteredDevices() {
+         t->m_resource->sendRemoved();
+         t->m_inert = true;
+     }
++
++    updatePadFocus();
+ }
+ 
+ void CTabletV2Protocol::pressure(SP<CTabletTool> tool, double value) {
+@@ -619,7 +690,7 @@ void CTabletV2Protocol::motion(SP<CTabletTool> tool, const Vector2D& value) {
+ 
+ void CTabletV2Protocol::mode(SP<CTabletPad> pad, uint32_t group, uint32_t mode, uint32_t timeMs) {
+     for (auto const& t : m_pads) {
+-        if (t->m_pad != pad)
++        if (t->m_pad != pad || t->m_focusedSurf.expired() || t->m_focusedTablet.expired())
+             continue;
+         if (t->m_groups.size() <= group) {
+             LOG(Log::ERR, "BUG THIS: group >= t->groups.size()");
+@@ -632,7 +703,7 @@ void CTabletV2Protocol::mode(SP<CTabletPad> pad, uint32_t group, uint32_t mode,
+ 
+ void CTabletV2Protocol::buttonPad(SP<CTabletPad> pad, uint32_t button, uint32_t timeMs, uint32_t state) {
+     for (auto const& t : m_pads) {
+-        if (t->m_pad != pad)
++        if (t->m_pad != pad || t->m_focusedSurf.expired() || t->m_focusedTablet.expired())
+             continue;
+         t->m_resource->sendButton(timeMs, button, zwpTabletToolV2ButtonState{state});
+     }
+diff --git a/src/protocols/Tablet.hpp b/src/protocols/Tablet.hpp
+index 25e85e1..61682c4 100644
+--- a/src/protocols/Tablet.hpp
++++ b/src/protocols/Tablet.hpp
+@@ -5,6 +5,7 @@
+ #include "WaylandProtocol.hpp"
+ #include "tablet-v2.hpp"
+ #include "../helpers/math/Math.hpp"
++#include "../helpers/signal/Signal.hpp"
+ #include <aquamarine/input/Input.hpp>
+ 
+ class CTablet;
+@@ -13,6 +14,7 @@ class CTabletPad;
+ class CEventLoopTimer;
+ class CTabletSeat;
+ class CWLSurfaceResource;
++class CTabletV2Resource;
+ 
+ class CTabletPadStripV2Resource {
+   public:
+@@ -77,6 +79,11 @@ class CTabletPadV2Resource {
+ 
+     bool                                       m_inert = false; // removed was sent
+ 
++    // Target of the last enter not yet followed by leave. Pad events are only
++    // sent while both are alive.
++    WP<CWLSurfaceResource>                     m_focusedSurf;
++    WP<CTabletV2Resource>                      m_focusedTablet;
++
+   private:
+     SP<CZwpTabletPadV2> m_resource;
+ 
+@@ -189,7 +196,15 @@ class CTabletV2Protocol : public IWaylandProtocol {
+     void strip(SP<CTabletPad> pad, uint32_t strip, double position, bool finger, uint32_t timeMs);
+     void ring(SP<CTabletPad> pad, uint32_t ring, double position, bool finger, uint32_t timeMs);
+ 
++    // Pad focus follows keyboard focus. Sends leave/enter to every pad resource
++    // whose target changed; idempotent.
++    void updatePadFocus();
++
+   private:
++    SP<CTablet>         tabletForPad(SP<CTabletPad> pad);
++
++    CHyprSignalListener m_keyboardFocusListener;
++
+     void onManagerResourceDestroy(wl_resource* res);
+     void destroyResource(CTabletSeat* resource);
+     void destroyResource(CTabletToolV2Resource* resource);

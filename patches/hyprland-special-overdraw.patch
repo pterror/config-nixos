@@ -1,24 +1,22 @@
 --- a/src/render/Renderer.cpp
 +++ b/src/render/Renderer.cpp
-@@ -340,6 +340,11 @@
-         if (!shouldRenderWindow(w, pMonitor))
+@@ -364,6 +364,10 @@
+         if (!shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
              continue;
  
-+        // every visible special workspace is rendered on every monitor, so don't draw
-+        // another special workspace's windows over this one's
-+        if (pWorkspace->m_isSpecialWorkspace && w->onSpecialWorkspace() && w->m_workspace != pWorkspace)
++        // Only draw this special workspace's windows in its own pass.
++        if (SPECIAL && w->onSpecialWorkspace() && w->m_workspace != pWorkspace)
 +            continue;
 +
-         if (w->alphaValue(WINDOW_ALPHA_FADE) * w->alphaValue(WINDOW_ALPHA_FULLSCREEN) == 0.f)
+         // Workspace scenes draw pinned windows exactly once, above fullscreen.
+         if (mode != eSceneMode::MONITOR && w->isFloating() && (w->m_state & WINDOW_STATE_PINNED))
+             continue;
+@@ -495,6 +499,10 @@
+         if (!shouldRenderWindowInScene(w, pMonitor, pWorkspace, mode))
              continue;
  
-@@ -449,6 +454,11 @@
-         if (!shouldRenderWindow(w, pMonitor))
-             continue;
- 
-+        // every visible special workspace is rendered on every monitor, so don't draw
-+        // another special workspace's windows over this one's
-+        if (pWorkspace->m_isSpecialWorkspace && w->onSpecialWorkspace() && w->m_workspace != pWorkspace)
++        // Only draw this special workspace's windows in its own pass.
++        if (SPECIAL && w->onSpecialWorkspace() && w->m_workspace != pWorkspace)
 +            continue;
 +
          windows.emplace_back(w);

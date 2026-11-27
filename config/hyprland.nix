@@ -65,165 +65,145 @@ let
         wait
       '';
     }
-  }/bin/vtuber-start";
-in
+  }/bin/vtuber-start";in
 ''
-  exec-once = ${quickshell}
-  exec-once = ${pkgs.hypridle}/bin/hypridle
-  exec-once = ${pkgs.hyprsunset}/bin/hyprsunset
-  # Password prompts for polkit (e.g. wfhelper's wf-ptrace.service start).
-  exec-once = ${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent
-  # From modules/monitor-brightness.nix -- drives hyprsunset off sun elevation.
-  exec-once = hyprsunset-solar
+  -- Commands are JSON-quoted by Nix, which also provides valid Lua strings.
+  hl.on("hyprland.start", function()
+    hl.exec_cmd(${builtins.toJSON quickshell})
+    hl.exec_cmd("${pkgs.hypridle}/bin/hypridle")
+    hl.exec_cmd("${pkgs.hyprsunset}/bin/hyprsunset")
+    -- Password prompts for polkit, including wfhelper.
+    hl.exec_cmd("${pkgs.hyprpolkitagent}/libexec/hyprpolkitagent")
+    -- Solar elevation helper from modules/monitor-brightness.nix.
+    hl.exec_cmd("hyprsunset-solar")
+  end)
 
-  env = QT_QPA_PLATFORM,wayland
-  env = XDG_SESSION_TYPE,wayland
+  hl.env("QT_QPA_PLATFORM", "wayland")
+  hl.env("XDG_SESSION_TYPE", "wayland")
 
-  monitor = DP-2, 1920x1080@199.98, 0x0, auto
-  monitor = DP-3, 1920x1080@199.98, 1920x0, auto
-  monitor = HDMI-A-1, preferred, 3840x0, auto
+  hl.monitor({ output = "DP-2", mode = "1920x1080@199.98", position = "0x0", scale = "auto" })
+  hl.monitor({ output = "DP-3", mode = "1920x1080@199.98", position = "1920x0", scale = "auto" })
+  hl.monitor({ output = "HDMI-A-1", mode = "preferred", position = "3840x0", scale = "auto" })
 
-  device {
-    name = wacom-intuos-s-pen
-    output = DP-3
-    region_size = 1728, 1080
-    region_position = 96, 0
+  hl.device({
+    name = "wacom-intuos-s-pen",
+    output = "DP-3",
+    region_size = { 1728, 1080 },
+    region_position = { 96, 0 },
+  })
+
+  local curves = {
+    linear = { 0, 0, 1, 1 },
+    md3_standard = { 0.2, 0, 0, 1 },
+    md3_decel = { 0.05, 0.7, 0.1, 1 },
+    md3_accel = { 0.3, 0, 0.8, 0.15 },
+    overshot = { 0.05, 0.9, 0.1, 1.1 },
+    crazyshot = { 0.1, 1.5, 0.76, 0.92 },
+    hyprnostretch = { 0.05, 0.9, 0.1, 1.0 },
+    menu_decel = { 0.1, 1, 0, 1 },
+    menu_accel = { 0.38, 0.04, 1, 0.07 },
+    easeInOutCirc = { 0.85, 0, 0.15, 1 },
+    easeOutCirc = { 0, 0.55, 0.45, 1 },
+    easeOutExpo = { 0.16, 1, 0.3, 1 },
+    softAcDecel = { 0.26, 0.26, 0.15, 1 },
+    md2 = { 0.4, 0, 0.2, 1 },
   }
+  for name, p in pairs(curves) do
+    hl.curve(name, { type = "bezier", points = { { p[1], p[2] }, { p[3], p[4] } } })
+  end
 
-  animations {
-    bezier = linear, 0, 0, 1, 1
-    bezier = md3_standard, 0.2, 0, 0, 1
-    bezier = md3_decel, 0.05, 0.7, 0.1, 1
-    bezier = md3_accel, 0.3, 0, 0.8, 0.15
-    bezier = overshot, 0.05, 0.9, 0.1, 1.1
-    bezier = crazyshot, 0.1, 1.5, 0.76, 0.92
-    bezier = hyprnostretch, 0.05, 0.9, 0.1, 1.0
-    bezier = menu_decel, 0.1, 1, 0, 1
-    bezier = menu_accel, 0.38, 0.04, 1, 0.07
-    bezier = easeInOutCirc, 0.85, 0, 0.15, 1
-    bezier = easeOutCirc, 0, 0.55, 0.45, 1
-    bezier = easeOutExpo, 0.16, 1, 0.3, 1
-    bezier = softAcDecel, 0.26, 0.26, 0.15, 1
-    bezier = md2, 0.4, 0, 0.2, 1
-    animation = windows, 1, 3, md3_decel, popin 60%
-    animation = windowsIn, 1, 3, md3_decel, popin 60%
-    animation = windowsOut, 1, 3, md3_accel, popin 60%
-    animation = border, 1, 10, default
-    animation = fade, 1, 3, md3_decel
-    animation = layersIn, 1, 3, menu_decel, slide
-    animation = layersOut, 1, 1.6, menu_accel
-    animation = fadeLayersIn, 1, 3, menu_decel
-    animation = fadeLayersOut, 1, 1.6, menu_accel
-    animation = workspaces, 1, 7, menu_decel, slidefade 20%
-    animation = specialWorkspace, 1, 3, md3_decel, slidevert
+  local animations = {
+    { "windows", 3, "md3_decel", "popin 60%" },
+    { "windowsIn", 3, "md3_decel", "popin 60%" },
+    { "windowsOut", 3, "md3_accel", "popin 60%" },
+    { "border", 10, "default" },
+    { "fade", 3, "md3_decel" },
+    { "layersIn", 3, "menu_decel", "slide" },
+    { "layersOut", 1.6, "menu_accel" },
+    { "fadeLayersIn", 3, "menu_decel" },
+    { "fadeLayersOut", 1.6, "menu_accel" },
+    { "workspaces", 7, "menu_decel", "slidefade 20%" },
+    { "specialWorkspace", 3, "md3_decel", "slidevert" },
   }
+  for _, a in ipairs(animations) do
+    hl.animation({ leaf = a[1], enabled = true, speed = a[2], bezier = a[3], style = a[4] })
+  end
 
-  cursor {
-    no_hardware_cursors = 1
+  hl.config({
+    cursor = { no_hardware_cursors = 1 },
+    decoration = {
+      rounding = 10,
+      blur = { enabled = false, size = 3, passes = 3, vibrancy = 0.169600 },
+      shadow = { enabled = false, range = 4, render_power = 3 },
+      dim_special = 0.700000,
+    },
+    dwindle = { smart_split = true },
+    general = { border_size = 0 },
+    misc = { disable_hyprland_logo = true, disable_splash_rendering = true, vrr = true },
+  })
+
+  local mod = "${mod}"
+  local shortcuts = {
+    XF86AudioRaiseVolume = "quickshell:audio:volume_up",
+    XF86AudioLowerVolume = "quickshell:audio:volume_down",
+    XF86AudioMute = "quickshell:audio:toggle_mute",
+    XF86AudioMicMute = "quickshell:audio:toggle_mic_mute",
+    XF86AudioPlay = "quickshell:media:play_pause",
+    XF86AudioStop = "quickshell:media:pause",
+    XF86AudioPrev = "quickshell:media:previous",
+    XF86AudioNext = "quickshell:media:next",
   }
+  for key, shortcut in pairs(shortcuts) do
+    hl.bind(key, hl.dsp.global(shortcut))
+  end
 
-  decoration {
-    rounding = 10
-    blur {
-      enabled = false
-      size = 3
-      passes = 3
-      vibrancy = 0.169600
-    }
-    shadow {
-      enabled = false
-      range = 4
-      render_power = 3
-    }
-    dim_special = 0.700000
-  }
+  local screenshot = hl.dsp.exec_cmd(${builtins.toJSON screenshot}, {
+    float = true, monitor = "DP-3", move = { -1920, 0 }, size = { 5760, 1080 }, no_anim = true,
+  })
+  hl.bind("Print", screenshot)
+  hl.bind(mod .. " + SHIFT + S", screenshot)
+  hl.bind(mod .. " + Tab", hl.dsp.global("quickshell:workspaces_overview:toggle"))
+  hl.bind(mod .. " + L", hl.dsp.global("quickshell:wlogout:toggle"))
+  hl.bind(mod .. " + SHIFT + M", hl.dsp.global("quickshell:motion:toggle_reduced_motion"))
+  hl.bind(mod .. " + grave", hl.dsp.global("quickshell:info_osd:hold"))
+  hl.bind(mod .. " + A", hl.dsp.exec_cmd(${builtins.toJSON browser}))
+  hl.bind(mod .. " + Q", hl.dsp.exec_cmd(${builtins.toJSON terminal}))
+  hl.bind(mod .. " + E", hl.dsp.exec_cmd(${builtins.toJSON file-browser}))
+  hl.bind(mod .. " + D", hl.dsp.exec_cmd("headless-dpms-toggle"))
+  hl.bind(mod .. " + F", hl.dsp.exec_cmd(${builtins.toJSON rgb-toggle}))
+  hl.bind(mod .. " + SHIFT + A", hl.dsp.exec_cmd(${builtins.toJSON vtuber-start}))
+  hl.bind(mod .. " + SHIFT + D", hl.dsp.exec_cmd("headless-toggle"))
+  hl.bind(mod .. " + C", hl.dsp.window.close())
+  hl.bind(mod .. " + M", hl.dsp.exit())
+  hl.bind(mod .. " + V", hl.dsp.window.float({ action = "toggle" }))
+  hl.bind(mod .. " + R", hl.dsp.global("quickshell:launcher:toggle"))
+  hl.bind(mod .. " + P", hl.dsp.window.pseudo())
+  hl.bind(mod .. " + Z", hl.dsp.workspace.toggle_special("magic"))
+  hl.bind(mod .. " + SHIFT + Z", hl.dsp.window.move({ workspace = "special:magic" }))
+  hl.bind(mod .. " + X", hl.dsp.workspace.toggle_special("magic2"))
+  hl.bind(mod .. " + SHIFT + X", hl.dsp.window.move({ workspace = "special:magic2" }))
+  for _, direction in ipairs({ "left", "right", "up", "down" }) do
+    hl.bind(mod .. " + " .. direction, hl.dsp.focus({ direction = direction }))
+    hl.bind(mod .. " + SHIFT + " .. direction, hl.dsp.window.move({ direction = direction }))
+  end
+  hl.bind(mod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
+  hl.bind(mod .. " + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 
-  dwindle {
-    smart_split = true
-  }
+  for i = 1, 10 do
+    local key = i % 10
+    hl.bind(mod .. " + " .. key, hl.dsp.focus({ workspace = i, on_current_monitor = true }))
+    hl.bind(mod .. " + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
+  end
+  hl.bind(mod .. " + mouse:272", hl.dsp.window.drag(), { mouse = true })
+  hl.bind(mod .. " + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
-  general {
-    border_size = 0
-  }
-
-  misc {
-    disable_hyprland_logo = true
-    disable_splash_rendering = true
-    vrr = true
-  }
-
-  bind = , XF86AudioRaiseVolume, global, quickshell:audio:volume_up
-  bind = , XF86AudioLowerVolume, global, quickshell:audio:volume_down
-  bind = , XF86AudioMute, global, quickshell:audio:toggle_mute
-  bind = , XF86AudioMicMute, global, quickshell:audio:toggle_mic_mute
-  bind = , XF86AudioPlay, global, quickshell:media:play_pause
-  bind = , XF86AudioStop, global, quickshell:media:pause
-  bind = , XF86AudioPrev, global, quickshell:media:previous
-  bind = , XF86AudioNext, global, quickshell:media:next
-  bind = , Print, exec, [float; monitor DP-3; move -1920 0; size 5760 1080; noanim] ${screenshot}
-  bind = ${mod} SHIFT, S, exec, [float; monitor DP-3; move -1920 0; size 5760 1080; noanim] ${screenshot}
-  bind = ${mod}, Tab, global, quickshell:workspaces_overview:toggle
-  bind = ${mod}, L, global, quickshell:wlogout:toggle
-  bind = ${mod} SHIFT, M, global, quickshell:motion:toggle_reduced_motion
-  bind = ${mod}, grave, global, quickshell:info_osd:hold
-  bind = ${mod}, A, exec, ${browser}
-  bind = ${mod}, Q, exec, ${terminal}
-  bind = ${mod}, E, exec, ${file-browser}
-  bind = ${mod}, D, exec, headless-dpms-toggle
-  bind = ${mod}, F, exec, ${rgb-toggle}
-  bind = ${mod} SHIFT, A, exec, ${vtuber-start}
-  bind = ${mod} SHIFT, D, exec, headless-toggle
-  bind = ${mod}, C, killactive,
-  bind = ${mod}, M, exit,
-  bind = ${mod}, V, togglefloating,
-  bind = ${mod}, R, global, quickshell:launcher:toggle
-  bind = ${mod}, P, pseudo, # dwindle
-  # bind = ${mod}, J, togglesplit, # dwindle
-  bind = ${mod}, Z, togglespecialworkspace, magic
-  bind = ${mod} SHIFT, Z, movetoworkspace, special:magic
-  bind = ${mod}, X, togglespecialworkspace, magic2
-  bind = ${mod} SHIFT, X, movetoworkspace, special:magic2
-  bind = ${mod}, left, movefocus, l
-  bind = ${mod}, right, movefocus, r
-  bind = ${mod}, up, movefocus, u
-  bind = ${mod}, down, movefocus, d
-  bind = ${mod} SHIFT, left, movewindow, l
-  bind = ${mod} SHIFT, right, movewindow, r
-  bind = ${mod} SHIFT, up, movewindow, u
-  bind = ${mod} SHIFT, down, movewindow, d
-  bind = ${mod}, mouse_down, workspace, e+1
-  bind = ${mod}, mouse_up, workspace, e-1
-
-  # Workspace binds 1-10
-  bind = ${mod}, 1, focusworkspaceoncurrentmonitor, 1
-  bind = ${mod} SHIFT, 1, movetoworkspace, 1
-  bind = ${mod}, 2, focusworkspaceoncurrentmonitor, 2
-  bind = ${mod} SHIFT, 2, movetoworkspace, 2
-  bind = ${mod}, 3, focusworkspaceoncurrentmonitor, 3
-  bind = ${mod} SHIFT, 3, movetoworkspace, 3
-  bind = ${mod}, 4, focusworkspaceoncurrentmonitor, 4
-  bind = ${mod} SHIFT, 4, movetoworkspace, 4
-  bind = ${mod}, 5, focusworkspaceoncurrentmonitor, 5
-  bind = ${mod} SHIFT, 5, movetoworkspace, 5
-  bind = ${mod}, 6, focusworkspaceoncurrentmonitor, 6
-  bind = ${mod} SHIFT, 6, movetoworkspace, 6
-  bind = ${mod}, 7, focusworkspaceoncurrentmonitor, 7
-  bind = ${mod} SHIFT, 7, movetoworkspace, 7
-  bind = ${mod}, 8, focusworkspaceoncurrentmonitor, 8
-  bind = ${mod} SHIFT, 8, movetoworkspace, 8
-  bind = ${mod}, 9, focusworkspaceoncurrentmonitor, 9
-  bind = ${mod} SHIFT, 9, movetoworkspace, 9
-  bind = ${mod}, 0, focusworkspaceoncurrentmonitor, 10
-  bind = ${mod} SHIFT, 0, movetoworkspace, 10
-
-  bindm = ${mod}, mouse:272, movewindow
-  bindm = ${mod}, mouse:273, resizewindow
-
-  windowrule = match:float false, match:workspace w[tv1], border_size 0
-  windowrule = match:float false, match:workspace w[tv1], rounding 0
-  windowrule = match:float false, match:workspace f[1], border_size 0
-  windowrule = match:float false, match:workspace f[1], rounding 0
-
-  workspace = w[tv1], gapsout:0, gapsin:0
-  workspace = f[1], gapsout:0, gapsin:0
+  for _, workspace in ipairs({ "w[tv1]", "f[1]" }) do
+    hl.window_rule({
+      name = "no-gaps-" .. workspace,
+      match = { float = false, workspace = workspace },
+      border_size = 0,
+      rounding = 0,
+    })
+    hl.workspace_rule({ workspace = workspace, gaps_out = 0, gaps_in = 0 })
+  end
 ''
