@@ -17,6 +17,10 @@
 let
   cfg = config.services.monitor-brightness;
 
+  # ddcutil 3 exits with an error when it has nowhere to keep its dynamic
+  # sleep cache, and system services get no HOME. Matches CacheDirectory.
+  ddcutilEnv.XDG_CACHE_HOME = "/var/cache/monitor-brightness";
+
   # Low-precision solar position (NOAA), accurate to well under a degree --
   # far tighter than backlight steps can resolve.
   elevationScript = pkgs.writers.writePython3 "solar-elevation" { } ''
@@ -116,11 +120,15 @@ let
       # `ddcutil --display N` invocation instead re-scans *all* buses via
       # ddc_detect_all_displays, so per-display calls multiply I2C traffic
       # by the display count.
-      records=$(ddcutil detect --brief 2>/dev/null | awk '
+      if ! detected=$(ddcutil detect --brief); then
+        echo "ddcutil detect failed" >&2
+        exit 1
+      fi
+      records=$(awk '
         /I2C bus:/       { bus = $NF; sub(/.*i2c-/, "", bus) }
         /DRM connector:/ { conn = $NF }
         /Monitor:/       { print bus "|" conn }
-      ')
+      ' <<< "$detected")
 
       if [ -z "$records" ]; then
         echo "no DDC/CI capable displays detected" >&2
@@ -321,8 +329,10 @@ in
 
     systemd.services.monitor-brightness = {
       description = "Track monitor brightness to solar elevation";
+      environment = ddcutilEnv;
       serviceConfig = {
         Type = "oneshot";
+        CacheDirectory = "monitor-brightness";
         ExecStart = lib.getExe applyScript;
       };
     };
@@ -342,8 +352,10 @@ in
         "hibernate.target"
         "hybrid-sleep.target"
       ];
+      environment = ddcutilEnv;
       serviceConfig = {
         Type = "oneshot";
+        CacheDirectory = "monitor-brightness";
         # Panels need a moment to finish waking before they answer on I2C.
         ExecStartPre = "${pkgs.coreutils}/bin/sleep 3";
         ExecStart = "${lib.getExe applyScript} --force";
