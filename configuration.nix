@@ -251,12 +251,23 @@ in
       # broadcasts pad buttons to every client, which segfaults GTK4 clients
       # (NULL surface in gdk_surface_handle_event). Reported upstream as
       # https://github.com/hyprwm/Hyprland/issues/16203, closed unreviewed.
-      package = pkgs.hyprland.overrideAttrs (old: {
-        patches = (old.patches or [ ]) ++ [
-          ./patches/hyprland-special-overdraw.patch
-          ./patches/hyprland-tablet-pad-focus.patch
-        ];
-      });
+      #
+      # rgb-range: the kernel's "Broadcast RGB" Automatic sends limited range for
+      # CTA-861 modes, which full-range-only HDMI monitors show washed out, and
+      # Hyprland has no way to override it.
+      package =
+        (pkgs.hyprland.override {
+          aquamarine = pkgs.aquamarine.overrideAttrs (old: {
+            patches = (old.patches or [ ]) ++ [ ./patches/aquamarine-rgb-range.patch ];
+          });
+        }).overrideAttrs
+          (old: {
+            patches = (old.patches or [ ]) ++ [
+              ./patches/hyprland-special-overdraw.patch
+              ./patches/hyprland-tablet-pad-focus.patch
+              ./patches/hyprland-rgb-range.patch
+            ];
+          });
     };
     firefox = import ./modules/firefox.nix args;
     steam = {

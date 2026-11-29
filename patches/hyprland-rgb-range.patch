@@ -1,0 +1,109 @@
+diff --git a/src/config/lua/bindings/LuaBindingsConfigRules.cpp b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
+index 25b1c04..cb05659 100644
+--- a/src/config/lua/bindings/LuaBindingsConfigRules.cpp
++++ b/src/config/lua/bindings/LuaBindingsConfigRules.cpp
+@@ -115,6 +115,8 @@ namespace {
+              p.rule().m_enable10bit = *sc<const Config::INTEGER*>(v->data()) == 10;
+              return true;
+          }},
++        {"rgb_range", []() -> ILuaConfigValue* { return new CLuaConfigString("auto"); },
++         [](ILuaConfigValue* v, CMonitorRuleParser& p) { return p.parseRGBRange(*sc<const Config::STRING*>(v->data())); }},
+         {"cm", []() -> ILuaConfigValue* { return new CLuaConfigString("srgb"); },
+          [](ILuaConfigValue* v, CMonitorRuleParser& p) { return p.parseCM(*sc<const Config::STRING*>(v->data())); }},
+         {"sdr_eotf", []() -> ILuaConfigValue* { return new CLuaConfigString("default"); },
+diff --git a/src/config/shared/monitor/MonitorRule.cpp b/src/config/shared/monitor/MonitorRule.cpp
+index cbc7da6..59c0ee8 100644
+--- a/src/config/shared/monitor/MonitorRule.cpp
++++ b/src/config/shared/monitor/MonitorRule.cpp
+@@ -10,10 +10,11 @@ eMonitorRuleComparisonResult CMonitorRule::compare(const CMonitorRule& other) co
+     const auto SAME_REFRESH      = m_refreshRate == other.m_refreshRate;
+     const auto SAME_SCALE        = m_scale == other.m_scale; // scale is hard due to checks
+     const auto SAME_BITNESS      = other.m_enable10bit == m_enable10bit;
++    const auto SAME_RGB_RANGE    = other.m_rgbRange == m_rgbRange;
+     const auto SAME_DRM_MODELINE = !std::memcmp(&m_drmMode, &other.m_drmMode, sizeof(m_drmMode));
+     const auto SAME_ENABLED      = other.m_disabled == m_disabled;
+ 
+-    if (!SAME_ENABLED || !SAME_RES || !SAME_REFRESH || !SAME_SCALE || !SAME_BITNESS || !SAME_DRM_MODELINE)
++    if (!SAME_ENABLED || !SAME_RES || !SAME_REFRESH || !SAME_SCALE || !SAME_BITNESS || !SAME_RGB_RANGE || !SAME_DRM_MODELINE)
+         return COMPARISON_NO_MATCH;
+ 
+     // Soft props
+diff --git a/src/config/shared/monitor/MonitorRule.hpp b/src/config/shared/monitor/MonitorRule.hpp
+index b5ebb48..73116d1 100644
+--- a/src/config/shared/monitor/MonitorRule.hpp
++++ b/src/config/shared/monitor/MonitorRule.hpp
+@@ -31,6 +31,12 @@ namespace Config {
+         COMPARISON_NO_MATCH        // needs a modeset
+     };
+ 
++    enum eRGBRange : uint8_t {
++        RGB_RANGE_AUTO = 0, // kernel "Broadcast RGB" Automatic: limited for CTA-861 modes
++        RGB_RANGE_FULL,
++        RGB_RANGE_LIMITED,
++    };
++
+     class CMonitorRule {
+       public:
+         CMonitorRule()  = default;
+@@ -48,6 +54,7 @@ namespace Config {
+         wl_output_transform          m_transform     = WL_OUTPUT_TRANSFORM_NORMAL;
+         std::string                  m_mirrorOf      = "";
+         bool                         m_enable10bit   = false;
++        eRGBRange                    m_rgbRange      = RGB_RANGE_AUTO;
+         NCMType::eCMType             m_cmType        = NCMType::CM_SRGB;
+         NTransferFunction::eTF       m_sdrEotf       = NTransferFunction::TF_DEFAULT;
+         float                        m_sdrSaturation = 1.F; // SDR -> HDR
+diff --git a/src/config/shared/monitor/Parser.cpp b/src/config/shared/monitor/Parser.cpp
+index 87b2780..a068b30 100644
+--- a/src/config/shared/monitor/Parser.cpp
++++ b/src/config/shared/monitor/Parser.cpp
+@@ -233,6 +233,20 @@ bool CMonitorRuleParser::parseBitdepth(const std::string& value) {
+     return true;
+ }
+ 
++bool CMonitorRuleParser::parseRGBRange(const std::string& value) {
++    if (value == "auto")
++        m_rule.m_rgbRange = RGB_RANGE_AUTO;
++    else if (value == "full")
++        m_rule.m_rgbRange = RGB_RANGE_FULL;
++    else if (value == "limited")
++        m_rule.m_rgbRange = RGB_RANGE_LIMITED;
++    else {
++        m_error += "invalid rgb_range ";
++        return false;
++    }
++    return true;
++}
++
+ bool CMonitorRuleParser::parseCM(const std::string& value) {
+     auto parsedCM = NCMType::fromString(value);
+     if (!parsedCM.has_value()) {
+diff --git a/src/config/shared/monitor/Parser.hpp b/src/config/shared/monitor/Parser.hpp
+index 1b3fce1..747b18e 100644
+--- a/src/config/shared/monitor/Parser.hpp
++++ b/src/config/shared/monitor/Parser.hpp
+@@ -15,6 +15,7 @@ namespace Config {
+         bool                       parseScale(const std::string& value);
+         bool                       parseTransform(const std::string& value);
+         bool                       parseBitdepth(const std::string& value);
++        bool                       parseRGBRange(const std::string& value);
+         bool                       parseCM(const std::string& value);
+         bool                       parseSDRBrightness(const std::string& value);
+         bool                       parseSDRSaturation(const std::string& value);
+diff --git a/src/output/Monitor.cpp b/src/output/Monitor.cpp
+index 7775fca..c5bed75 100644
+--- a/src/output/Monitor.cpp
++++ b/src/output/Monitor.cpp
+@@ -923,6 +923,12 @@ bool CMonitor::applyMonitorRule(Config::CMonitorRule&& pMonitorRule) {
+ 
+     m_output->state->setMaxBpc(RULE->m_enable10bit ? 10 : 8);
+ 
++    switch (RULE->m_rgbRange) {
++        case Config::RGB_RANGE_FULL: m_output->state->setRGBRange(Aquamarine::AQ_OUTPUT_COLOR_RANGE_FULL); break;
++        case Config::RGB_RANGE_LIMITED: m_output->state->setRGBRange(Aquamarine::AQ_OUTPUT_COLOR_RANGE_LIMITED); break;
++        default: m_output->state->setRGBRange(Aquamarine::AQ_OUTPUT_COLOR_RANGE_AUTO); break;
++    }
++
+     static constexpr auto formats10bit = std::to_array<uint32_t>({DRM_FORMAT_XRGB2101010, DRM_FORMAT_XBGR2101010});
+     static constexpr auto formats8bit  = std::to_array<uint32_t>({DRM_FORMAT_XRGB8888, DRM_FORMAT_XBGR8888});
+ 

@@ -1,0 +1,282 @@
+diff --git a/include/aquamarine/backend/DRM.hpp b/include/aquamarine/backend/DRM.hpp
+index 25e27da..24f8002 100644
+--- a/include/aquamarine/backend/DRM.hpp
++++ b/include/aquamarine/backend/DRM.hpp
+@@ -327,8 +327,9 @@ namespace Aquamarine {
+             // renegotiate the avi infoframe whenever connector_state appears in a commit,
+             // causing per-frame blanking, see #265).
+             uint64_t maxBpc      = 0;
+-            uint64_t colorspace  = 0;
+-            uint16_t contentType = 0;
++            uint64_t colorspace   = 0;
++            uint64_t broadcastRGB = 0;
++            uint16_t contentType  = 0;
+             uint32_t crtcID      = 0;
+ 
+             // true if the max_bpc property was actually added to the atomic request
+@@ -405,8 +406,9 @@ namespace Aquamarine {
+             // last connector_state values successfully committed to the kernel. used
+             // to skip re-emitting unchanged values on page-flips (see #265).
+             uint64_t          maxBpc      = 0;
+-            uint64_t          colorspace  = 0;
+-            uint16_t          contentType = 0;
++            uint64_t          colorspace   = 0;
++            uint64_t          broadcastRGB = 0;
++            uint16_t          contentType  = 0;
+             uint32_t          crtcID      = 0;
+             bool              propsCached = false;
+             eOutputColorRange colorRange  = AQ_OUTPUT_COLOR_RANGE_AUTO;
+@@ -427,12 +429,13 @@ namespace Aquamarine {
+                 uint32_t Colorspace;          // not guaranteed to exist
+                 uint32_t hdr_output_metadata; // not guaranteed to exist
+                 uint32_t tile;                // not guaranteed to exist
++                uint32_t broadcast_rgb;       // not guaranteed to exist
+ 
+                 // atomic-modesetting only
+ 
+                 uint32_t crtc_id;
+             } values;
+-            uint32_t props[14] = {0};
++            uint32_t props[15] = {0};
+         };
+         UDRMConnectorProps props;
+ 
+@@ -445,6 +448,17 @@ namespace Aquamarine {
+             uint32_t props[3] = {0};
+         };
+         UDRMConnectorColorspace colorspace;
++
++        // Automatic is 0: test props.values.broadcast_rgb for presence, not these values.
++        union UDRMConnectorBroadcastRGB {
++            struct {
++                uint32_t Automatic;
++                uint32_t Full;
++                uint32_t Limited;
++            } values;
++            uint32_t props[3] = {0};
++        };
++        UDRMConnectorBroadcastRGB broadcastRGB;
+     };
+ 
+     class IDRMImplementation {
+diff --git a/include/aquamarine/output/Output.hpp b/include/aquamarine/output/Output.hpp
+index 5ab263a..c825660 100644
+--- a/include/aquamarine/output/Output.hpp
++++ b/include/aquamarine/output/Output.hpp
+@@ -68,6 +68,7 @@ namespace Aquamarine {
+             AQ_OUTPUT_STATE_CURSOR_SHAPE       = (1 << 14),
+             AQ_OUTPUT_STATE_CURSOR_POS         = (1 << 15),
+             AQ_OUTPUT_STATE_MAX_BPC            = (1 << 16),
++            AQ_OUTPUT_STATE_RGB_RANGE          = (1 << 17),
+         };
+ 
+         struct SInternalState {
+@@ -91,6 +92,7 @@ namespace Aquamarine {
+             uint16_t                                       contentType    = DRM_MODE_CONTENT_TYPE_GRAPHICS;
+             eOutputColorRange                              colorRange     = AQ_OUTPUT_COLOR_RANGE_AUTO;
+             uint8_t                                        maxBpc         = 0; // max link bits per component. 0 = unset (use the highest the connector allows)
++            eOutputColorRange                              rgbRange       = AQ_OUTPUT_COLOR_RANGE_AUTO; // connector "Broadcast RGB"
+         };
+ 
+         class CSnapshot {
+@@ -102,11 +104,11 @@ namespace Aquamarine {
+             int                   error() const;
+ 
+           private:
+-            CSnapshot(const COutputState* owner, const SInternalState& state, const std::array<uint64_t, 17>& generations);
++            CSnapshot(const COutputState* owner, const SInternalState& state, const std::array<uint64_t, 18>& generations);
+ 
+             const COutputState*            m_owner = nullptr;
+             SInternalState                 m_state;
+-            std::array<uint64_t, 17>       m_generations = {};
++            std::array<uint64_t, 18>       m_generations = {};
+             Hyprutils::OS::CFileDescriptor m_explicitInFence;
+             int                            m_error = 0;
+ 
+@@ -140,10 +142,11 @@ namespace Aquamarine {
+         void                  setContentType(const uint16_t drmContentType);
+         void                  setColorRange(eOutputColorRange range);
+         void                  setMaxBpc(uint8_t maxBpc); 
++        void                  setRGBRange(eOutputColorRange range);
+ 
+       private:
+         SInternalState           internalState;
+-        std::array<uint64_t, 17> propertyGenerations = {};
++        std::array<uint64_t, 18> propertyGenerations = {};
+         uint64_t                 nextGeneration      = 0;
+ 
+         void                     markCommitted(uint32_t properties);
+diff --git a/src/backend/drm/DRM.cpp b/src/backend/drm/DRM.cpp
+index 688ed97..400bc6b 100644
+--- a/src/backend/drm/DRM.cpp
++++ b/src/backend/drm/DRM.cpp
+@@ -1769,6 +1769,8 @@ bool Aquamarine::SDRMConnector::init(drmModeConnector* connector) {
+         return false;
+     if (props.values.Colorspace)
+         getDRMConnectorColorspace(backend->gpu->fd, props.values.Colorspace, &colorspace);
++    if (props.values.broadcast_rgb)
++        getDRMConnectorBroadcastRGB(backend->gpu->fd, props.values.broadcast_rgb, &broadcastRGB);
+ 
+     auto name = drmModeGetConnectorTypeName(connector->connector_type);
+     if (!name)
+diff --git a/src/backend/drm/Props.cpp b/src/backend/drm/Props.cpp
+index 4c1e3cf..55f2488 100644
+--- a/src/backend/drm/Props.cpp
++++ b/src/backend/drm/Props.cpp
+@@ -20,6 +20,7 @@ struct prop_info {
+ 
+ static const struct prop_info connector_info[] = {
+ #define INDEX(name) (offsetof(SDRMConnector::UDRMConnectorProps, values.name) / sizeof(uint32_t))
++    {.name = "Broadcast RGB", .index = INDEX(broadcast_rgb)},
+     {.name = "CRTC_ID", .index = INDEX(crtc_id)},
+     {.name = "Colorspace", .index = INDEX(Colorspace)},
+     {.name = "DPMS", .index = INDEX(dpms)},
+@@ -45,6 +46,14 @@ static const struct prop_info colorspace_info[] = {
+ #undef INDEX
+ };
+ 
++static const struct prop_info broadcast_rgb_info[] = {
++#define INDEX(name) (offsetof(SDRMConnector::UDRMConnectorBroadcastRGB, values.name) / sizeof(uint32_t))
++    {.name = "Automatic", .index = INDEX(Automatic)},
++    {.name = "Full", .index = INDEX(Full)},
++    {.name = "Limited 16:235", .index = INDEX(Limited)},
++#undef INDEX
++};
++
+ static const struct prop_info crtc_info[] = {
+ #define INDEX(name) (offsetof(SDRMCRTC::UDRMCRTCProps, values.name) / sizeof(uint32_t))
+     {.name = "ACTIVE", .index = INDEX(active)},           {.name = "CTM", .index = INDEX(ctm)},
+@@ -139,6 +148,10 @@ namespace Aquamarine {
+         return scanPropertyEnum(fd, id, out->props, colorspace_info, sizeof(colorspace_info) / sizeof(colorspace_info[0]));
+     }
+ 
++    bool getDRMConnectorBroadcastRGB(int fd, uint32_t id, SDRMConnector::UDRMConnectorBroadcastRGB* out) {
++        return scanPropertyEnum(fd, id, out->props, broadcast_rgb_info, sizeof(broadcast_rgb_info) / sizeof(broadcast_rgb_info[0]));
++    }
++
+     bool getDRMCRTCProps(int fd, uint32_t id, SDRMCRTC::UDRMCRTCProps* out) {
+         return scanProperties(fd, id, DRM_MODE_OBJECT_CRTC, out->props, crtc_info, sizeof(crtc_info) / sizeof(crtc_info[0]));
+     }
+diff --git a/src/backend/drm/Props.hpp b/src/backend/drm/Props.hpp
+index 6b5a626..857d789 100644
+--- a/src/backend/drm/Props.hpp
++++ b/src/backend/drm/Props.hpp
+@@ -5,6 +5,7 @@
+ namespace Aquamarine {
+     bool  getDRMConnectorProps(int fd, uint32_t id, SDRMConnector::UDRMConnectorProps* out);
+     bool  getDRMConnectorColorspace(int fd, uint32_t id, SDRMConnector::UDRMConnectorColorspace* out);
++    bool  getDRMConnectorBroadcastRGB(int fd, uint32_t id, SDRMConnector::UDRMConnectorBroadcastRGB* out);
+     bool  getDRMCRTCProps(int fd, uint32_t id, SDRMCRTC::UDRMCRTCProps* out);
+     bool  getDRMPlaneProps(int fd, uint32_t id, SDRMPlane::UDRMPlaneProps* out);
+     bool  getDRMPlaneColorRange(int fd, uint32_t id, SDRMPlane::UDRMPlaneColorRange* out);
+diff --git a/src/backend/drm/impl/Atomic.cpp b/src/backend/drm/impl/Atomic.cpp
+index 350dd95..fd6b14d 100644
+--- a/src/backend/drm/impl/Atomic.cpp
++++ b/src/backend/drm/impl/Atomic.cpp
+@@ -214,7 +214,7 @@ void Aquamarine::CDRMAtomicRequest::addConnector(Hyprutils::Memory::CSharedPoint
+     // modeset, on the first commit, or when a value actually changes. (see #265)
+     const bool     forceConnProps = data.modeset || !connector->atomic.propsCached;
+     const uint32_t newCrtcID      = enable ? connector->crtc->id : 0;
+-    uint64_t       newMaxBpc = 0, newColorspace = 0;
++    uint64_t       newMaxBpc = 0, newColorspace = 0, newBroadcastRGB = 0;
+     uint16_t       newContentType = 0;
+     bool           maxBpcEmitted  = false;
+ 
+@@ -247,6 +247,16 @@ void Aquamarine::CDRMAtomicRequest::addConnector(Hyprutils::Memory::CSharedPoint
+                 add(connector->id, connector->props.values.Colorspace, newColorspace);
+         }
+ 
++        if (connector->props.values.broadcast_rgb) {
++            switch (STATE.rgbRange) {
++                case AQ_OUTPUT_COLOR_RANGE_FULL: newBroadcastRGB = connector->broadcastRGB.values.Full; break;
++                case AQ_OUTPUT_COLOR_RANGE_LIMITED: newBroadcastRGB = connector->broadcastRGB.values.Limited; break;
++                default: newBroadcastRGB = connector->broadcastRGB.values.Automatic; break;
++            }
++            if (forceConnProps || connector->atomic.broadcastRGB != newBroadcastRGB)
++                add(connector->id, connector->props.values.broadcast_rgb, newBroadcastRGB);
++        }
++
+         if (connector->props.values.hdr_output_metadata && data.atomic.hdrd)
+             add(connector->id, connector->props.values.hdr_output_metadata, data.atomic.hdrBlob);
+     } else
+@@ -266,6 +276,7 @@ void Aquamarine::CDRMAtomicRequest::addConnector(Hyprutils::Memory::CSharedPoint
+     data.atomic.maxBpc        = newMaxBpc;
+     data.atomic.maxBpcEmitted = maxBpcEmitted;
+     data.atomic.colorspace    = newColorspace;
++    data.atomic.broadcastRGB  = newBroadcastRGB;
+     data.atomic.contentType   = newContentType;
+     data.atomic.crtcID        = newCrtcID;
+ 
+@@ -457,7 +468,8 @@ void Aquamarine::CDRMAtomicImpl::finalizeAsync(CDRMAtomicRequest& request, SP<SD
+ 
+     request.apply(data);
+     connector->atomic.maxBpc      = data.atomic.maxBpc;
+-    connector->atomic.colorspace  = data.atomic.colorspace;
++    connector->atomic.colorspace   = data.atomic.colorspace;
++    connector->atomic.broadcastRGB = data.atomic.broadcastRGB;
+     connector->atomic.contentType = data.atomic.contentType;
+     connector->atomic.crtcID      = data.atomic.crtcID;
+     connector->atomic.propsCached = true;
+@@ -637,7 +649,8 @@ bool Aquamarine::CDRMAtomicImpl::commit(Hyprutils::Memory::CSharedPointer<SDRMCo
+             request2.apply(data);
+             if (!data.test) {
+                 connector->atomic.maxBpc      = data.atomic.maxBpc;
+-                connector->atomic.colorspace  = data.atomic.colorspace;
++                connector->atomic.colorspace   = data.atomic.colorspace;
++                connector->atomic.broadcastRGB = data.atomic.broadcastRGB;
+                 connector->atomic.contentType = data.atomic.contentType;
+                 connector->atomic.crtcID      = data.atomic.crtcID;
+                 connector->atomic.propsCached = true;
+@@ -686,7 +699,8 @@ bool Aquamarine::CDRMAtomicImpl::commit(Hyprutils::Memory::CSharedPointer<SDRMCo
+             // remember which connector_state values the kernel last accepted so the
+             // next page-flip can skip emitting unchanged ones (see #265).
+             connector->atomic.maxBpc      = data.atomic.maxBpc;
+-            connector->atomic.colorspace  = data.atomic.colorspace;
++            connector->atomic.colorspace   = data.atomic.colorspace;
++            connector->atomic.broadcastRGB = data.atomic.broadcastRGB;
+             connector->atomic.contentType = data.atomic.contentType;
+             connector->atomic.crtcID      = data.atomic.crtcID;
+             connector->atomic.propsCached = true;
+diff --git a/src/output/Output.cpp b/src/output/Output.cpp
+index 649f27d..56e7c7b 100644
+--- a/src/output/Output.cpp
++++ b/src/output/Output.cpp
+@@ -70,7 +70,7 @@ bool Aquamarine::IOutput::destroy() {
+     return false;
+ }
+ 
+-Aquamarine::COutputState::CSnapshot::CSnapshot(const COutputState* owner, const SInternalState& state, const std::array<uint64_t, 17>& generations) :
++Aquamarine::COutputState::CSnapshot::CSnapshot(const COutputState* owner, const SInternalState& state, const std::array<uint64_t, 18>& generations) :
+     m_owner(owner), m_state(state), m_generations(generations) {
+     if (!(m_state.committed & AQ_OUTPUT_STATE_EXPLICIT_IN_FENCE) || m_state.explicitInFence < 0)
+         return;
+@@ -91,7 +91,7 @@ const Aquamarine::COutputState::SInternalState& Aquamarine::COutputState::CSnaps
+ }
+ 
+ bool Aquamarine::COutputState::CSnapshot::needsReconfig() const {
+-    return m_state.committed & (AQ_OUTPUT_STATE_ENABLED | AQ_OUTPUT_STATE_FORMAT | AQ_OUTPUT_STATE_MODE | AQ_OUTPUT_STATE_HDR | AQ_OUTPUT_STATE_WCG | AQ_OUTPUT_STATE_MAX_BPC);
++    return m_state.committed & (AQ_OUTPUT_STATE_ENABLED | AQ_OUTPUT_STATE_FORMAT | AQ_OUTPUT_STATE_MODE | AQ_OUTPUT_STATE_HDR | AQ_OUTPUT_STATE_WCG | AQ_OUTPUT_STATE_MAX_BPC | AQ_OUTPUT_STATE_RGB_RANGE);
+ }
+ 
+ int Aquamarine::COutputState::CSnapshot::error() const {
+@@ -152,7 +152,7 @@ void Aquamarine::COutputState::rearm(const CSnapshot& snapshot) {
+ }
+ 
+ bool Aquamarine::COutputState::needsReconfig() const {
+-    return internalState.committed & (AQ_OUTPUT_STATE_ENABLED | AQ_OUTPUT_STATE_FORMAT | AQ_OUTPUT_STATE_MODE | AQ_OUTPUT_STATE_HDR | AQ_OUTPUT_STATE_WCG | AQ_OUTPUT_STATE_MAX_BPC);
++    return internalState.committed & (AQ_OUTPUT_STATE_ENABLED | AQ_OUTPUT_STATE_FORMAT | AQ_OUTPUT_STATE_MODE | AQ_OUTPUT_STATE_HDR | AQ_OUTPUT_STATE_WCG | AQ_OUTPUT_STATE_MAX_BPC | AQ_OUTPUT_STATE_RGB_RANGE);
+ }
+ 
+ void Aquamarine::COutputState::addDamage(const Hyprutils::Math::CRegion& region) {
+@@ -255,6 +255,11 @@ void Aquamarine::COutputState::setMaxBpc(uint8_t maxBpc) {
+     markCommitted(AQ_OUTPUT_STATE_MAX_BPC);
+ }
+ 
++void Aquamarine::COutputState::setRGBRange(eOutputColorRange range) {
++    internalState.rgbRange = range;
++    markCommitted(AQ_OUTPUT_STATE_RGB_RANGE);
++}
++
+ void Aquamarine::COutputState::markCommitted(uint32_t properties) {
+     internalState.committed |= properties;
+ 
