@@ -1,5 +1,5 @@
 {
-  description = "Local LLM inference via llama.cpp + ROCm (gfx1100 / 7900 XTX)";
+  description = "Local LLM inference via llama.cpp + ROCm / Vulkan (7900 XTX)";
 
   inputs.nixpkgs.url = "nixpkgs/nixos-unstable";
 
@@ -12,6 +12,7 @@
       };
 
       llama = pkgs.llama-cpp.override { rocmSupport = true; };
+      llama-vulkan = pkgs.llama-cpp.override { rocmSupport = false; vulkanSupport = true; };
 
       rocmEnv = {
         # RDNA3 (gfx1100) is not always auto-detected by ROCm
@@ -22,18 +23,20 @@
         HIP_VISIBLE_DEVICES = "0";
       };
 
-      mkServer = { name, port, ctxSize, parallel ? 2, extraArgs ? "", defaultModel ? null }:
+      mkServer = { name, port, ctxSize, parallel ? 2, extraArgs ? "", defaultModel ? null, backend ? llama }:
         pkgs.writeShellScriptBin "serve-${name}" ''
+          ${pkgs.lib.optionalString (backend == llama) ''
           export HSA_OVERRIDE_GFX_VERSION=${rocmEnv.HSA_OVERRIDE_GFX_VERSION}
           export HSA_ENABLE_SDMA=${rocmEnv.HSA_ENABLE_SDMA}
           export HIP_VISIBLE_DEVICES=${rocmEnv.HIP_VISIBLE_DEVICES}
+          ''}
           ${pkgs.lib.optionalString (defaultModel != null) ''
             if [ "$#" -eq 0 ] && [ -z "''${LLM_MODEL_PATH:-}" ]; then
               set -- ${pkgs.lib.escapeShellArg defaultModel}
             fi
           ''}
           model="''${LLM_MODEL_PATH:-''${1:?}}"
-          exec ${llama}/bin/llama-server \
+          exec ${backend}/bin/llama-server \
             --model "$model" \
             --n-gpu-layers 999 \
             --ctx-size ${toString ctxSize} \
@@ -53,6 +56,9 @@
       # KV small — only global layers scale with ctx, so 128k fits easily.
       serve-gemma = mkServer {
         name = "gemma";
+        backend = llama-vulkan;
+        # Explicit selection prevents silent CPU fallback if Vulkan cannot load.
+        extraArgs = "--device Vulkan0";
         port = 8081;
         ctxSize = 131072;
         parallel = 1;
@@ -63,7 +69,7 @@
       lib = { inherit rocmEnv; };
 
       packages.${system} = {
-        inherit llama serve-qwen serve-gemma;
+        inherit llama llama-vulkan serve-qwen serve-gemma;
         default = llama;
       };
 
