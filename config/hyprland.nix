@@ -139,7 +139,8 @@ let
     },
     dwindle = { smart_split = true },
     general = { border_size = 0 },
-    misc = { disable_hyprland_logo = true, disable_splash_rendering = true, vrr = true },
+    -- new_float_force_onscreen: the screenshot overlay spans all monitors.
+    misc = { disable_hyprland_logo = true, disable_splash_rendering = true, vrr = true, new_float_force_onscreen = 0 },
   })
 
   local mod = "${mod}"
