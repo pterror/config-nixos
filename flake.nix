@@ -10,6 +10,7 @@
     qti.inputs.nixpkgs.follows = "nixpkgs";
     nix-gaming.url = "github:fufexan/nix-gaming";
     llm.url = "path:./flakes/llm";
+    llm.inputs.nixpkgs.follows = "nixpkgs";
     marinara.url = "path:./flakes/marinara";
     marinara.inputs.nixpkgs.follows = "nixpkgs";
     unicorn-scribbles-font.url = "path:./flakes/unicorn-scribbles-font";
