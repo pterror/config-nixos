@@ -2,7 +2,7 @@
   lib,
   stdenv,
   nodejs_24,
-  pnpm_10,
+  pnpm_12,
   fetchPnpmDeps,
   pnpmConfigHook,
   makeWrapper,
@@ -26,18 +26,18 @@ let
   nodePlatform = stdenv.hostPlatform.node.platform;
   nodeArch = stdenv.hostPlatform.node.arch;
   nodejs = nodejs_24;
-  pnpm = pnpm_10;
+  pnpm = pnpm_12;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "marinara-engine";
   inherit (packageJson) version;
   inherit src;
 
-  # The repo .npmrc pins the store inside the checkout and pnpm-workspace.yaml
-  # asks pnpm to fetch its exact pinned version; neither works in the sandbox.
+  # Let Nix's fetcher and config hook choose the store locations. Upstream
+  # pnpm 12 puts these settings in the workspace rather than .npmrc.
   postPatch = ''
     sed -i '/^store-dir=/d; /^virtual-store-dir=/d' .npmrc
-    sed -i 's/^managePackageManagerVersions: true/managePackageManagerVersions: false/' pnpm-workspace.yaml
+    sed -i '/^storeDir:/d; /^virtualStoreDir:/d' pnpm-workspace.yaml
   '';
 
   pnpmDeps = fetchPnpmDeps {
@@ -48,8 +48,8 @@ stdenv.mkDerivation (finalAttrs: {
       postPatch
       ;
     inherit pnpm;
-    fetcherVersion = 3;
-    hash = "sha256-s19xFQW4rXsRkFENj8DRMyD3xKDmag2+7vT8iteU0g8=";
+    fetcherVersion = 5;
+    hash = "sha256-++W98th09xW9/eKn3NtKpDD+UGPbX0L+/HoiqrXcqCM=";
   };
 
   nativeBuildInputs = [
