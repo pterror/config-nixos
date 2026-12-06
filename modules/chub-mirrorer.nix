@@ -1,6 +1,9 @@
-# Runs chub-mirrorer inside a dedicated network namespace (`chub-vpn`)
-# whose only route is a WireGuard interface built from a wg-quick-style conf.
-# The root netns is untouched. Add `./modules/chub-mirrorer.nix` to imports.
+# Runs chub-mirrorer inside a dedicated network namespace (`chub-vpn`),
+# split-tunneled: the WireGuard conf's AllowedIPs go through the tunnel,
+# everything else goes direct over a veth pair NATed by the host. A conf
+# whose AllowedIPs is 0.0.0.0/0 tunnels all IPv4. IPv6 is tunnel-only (the
+# host has no global IPv6), so other IPv6 destinations are unreachable.
+# Add `./modules/chub-mirrorer.nix` to imports.
 {
   config,
   lib,
@@ -9,6 +12,41 @@
 }:
 let
   cfg = config.services.chub-mirrorer;
+
+  hostVeth = "veth-chub";
+  nsVeth = "veth-chub-ns";
+  vethHostAddr = "10.200.200.1";
+  vethNsAddr = "10.200.200.2";
+  vethSubnet = "10.200.200.0/30";
+
+  # Host-side rules for the direct path. The host firewall is disabled, so
+  # the setup script installs these; Docker sets FORWARD's policy to DROP,
+  # hence the explicit accepts.
+  natRules = [
+    {
+      table = "nat";
+      chain = "POSTROUTING";
+      spec = "-s ${vethSubnet} ! -o ${hostVeth} -j MASQUERADE";
+    }
+    {
+      table = "filter";
+      chain = "FORWARD";
+      spec = "-i ${hostVeth} -s ${vethSubnet} -j ACCEPT";
+    }
+    {
+      table = "filter";
+      chain = "FORWARD";
+      spec = "-o ${hostVeth} -d ${vethSubnet} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT";
+    }
+  ];
+  iptables = "${config.networking.firewall.package}/bin/iptables -w";
+  addNatRules = lib.concatMapStringsSep "\n" (
+    r:
+    "${iptables} -t ${r.table} -C ${r.chain} ${r.spec} 2>/dev/null || ${iptables} -t ${r.table} -I ${r.chain} 1 ${r.spec}"
+  ) natRules;
+  removeNatRules = lib.concatMapStringsSep "\n" (
+    r: "while ${iptables} -t ${r.table} -D ${r.chain} ${r.spec} 2>/dev/null; do :; done"
+  ) natRules;
 
   setupScript = pkgs.writeShellApplication {
     name = "chub-vpn-setup";
@@ -49,6 +87,9 @@ let
       if ip link show "$WG_IF" >/dev/null 2>&1; then
         ip link del "$WG_IF"
       fi
+      if ip link show "${hostVeth}" >/dev/null 2>&1; then
+        ip link del "${hostVeth}"
+      fi
 
       ip netns add "$NETNS"
       ip link add "$WG_IF" type wireguard
@@ -65,8 +106,25 @@ let
       done
       ip -n "$NETNS" link set "$WG_IF" up
       ip -n "$NETNS" link set lo up
-      ip -n "$NETNS" route add default dev "$WG_IF"
-      ip -n "$NETNS" -6 route add default dev "$WG_IF" 2>/dev/null || true
+
+      ip link add "${hostVeth}" type veth peer name "${nsVeth}" netns "$NETNS"
+      ip address add "${vethHostAddr}/30" dev "${hostVeth}"
+      ip link set "${hostVeth}" up
+      ip -n "$NETNS" address add "${vethNsAddr}/30" dev "${nsVeth}"
+      ip -n "$NETNS" link set "${nsVeth}" up
+      ip -n "$NETNS" route add default via "${vethHostAddr}" dev "${nsVeth}"
+      ${addNatRules}
+
+      # Route each AllowedIPs prefix through the tunnel. `replace` lets a
+      # 0.0.0.0/0 entry take over the direct default route.
+      ip netns exec "$NETNS" wg show "$WG_IF" allowed-ips | cut -f2 | tr ' ' '\n' |
+        while read -r prefix; do
+          [ -z "$prefix" ] && continue
+          case "$prefix" in
+            *:*) ip -n "$NETNS" -6 route replace "$prefix" dev "$WG_IF" ;;
+            *) ip -n "$NETNS" route replace "$prefix" dev "$WG_IF" ;;
+          esac
+        done
 
       install -d -m 0755 "/etc/netns/$NETNS"
       if [ -n "$DNS" ]; then
@@ -88,9 +146,11 @@ let
     text = ''
       set -euo pipefail
       NETNS="${cfg.netns}"
+      # Deleting the netns also deletes the veth pair.
       if ip netns list | grep -qw "$NETNS"; then
         ip netns del "$NETNS"
       fi
+      ${removeNatRules}
       rm -f "/etc/netns/$NETNS/resolv.conf" || true
       rmdir "/etc/netns/$NETNS" 2>/dev/null || true
     '';
@@ -248,6 +308,8 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    boot.kernel.sysctl."net.ipv4.ip_forward" = 1;
+
     systemd.services."chub-vpn-netns" = {
       description = "Set up chub-vpn WireGuard network namespace";
       wantedBy = [ ];
