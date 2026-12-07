@@ -220,6 +220,7 @@ let
             pkgs.bun
             pkgs.coreutils
             pkgs.bash
+            pkgs.ffmpeg
           ]
         }:/run/current-system/sw/bin" \
         bun run src/main.ts ${lib.escapeShellArgs cfg.extraArgs}
