@@ -72,7 +72,7 @@ in
   nixowos.enable = true;
   services.chub-mirrorer = {
     enable = true;
-    schedule = "hourly";
+    schedule = "*:00,30";
     extraArgs = [ "--incremental" ];
   };
   services.chub-activity = {
