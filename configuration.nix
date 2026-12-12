@@ -60,7 +60,7 @@ in
     ./modules/monitor-brightness.nix
     ./modules/headless-idle.nix
     ./modules/wf-ptrace.nix
-    inputs.home-manager.nixosModules.home-manager
+    ./modules/desktop-theme.nix
   ];
 
   fileSystems."/mnt/nvme" = {
@@ -338,31 +338,6 @@ in
       };
     };
   };
-  home-manager.users.me =
-    args2:
-    let
-      combined = args // args2;
-    in
-    lib.mkMerge [
-      {
-        home.stateVersion = "23.11"; # initial version. NEVER EVER CHANGE!
-        home.pointerCursor = {
-	  enable = true;
-          gtk.enable = true;
-          name = "miku-cursor";
-          package = inputs.miku-cursor.packages.${system}.default;
-          size = 24;
-        };
-        gtk = {
-          theme.name = "Adwaita-dark";
-          font = {
-            name = "Unicorn Scribbles";
-            package = inputs.unicorn-scribbles-font.packages.${system}.default;
-            size = 10;
-          };
-        };
-      }
-    ];
   services.pipewire.extraConfig.pipewire."10-hesuvi" =
     import ./config/pipewire-hesuvi.nix {};
 
@@ -371,7 +346,6 @@ in
   environment.systemPackages =
     with pkgs;
     [
-      home-manager
       cachix
       file
       pcmanfm
