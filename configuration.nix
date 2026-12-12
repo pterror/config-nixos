@@ -60,6 +60,7 @@ in
     ./modules/monitor-brightness.nix
     ./modules/headless-idle.nix
     ./modules/wf-ptrace.nix
+    ./modules/steam-libraries.nix
     ./modules/desktop-theme.nix
   ];
 
