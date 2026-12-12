@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: procyonid <312394225+procyonid@users.noreply.github.com>
+Date: Wed, 11 Nov 2026 00:25:41 +0000
+Subject: [PATCH 4/6] winewayland: Bind zxdg_decoration_manager_v1 at version 1
+ too.
+
+The server-side decoration support only bound zxdg_decoration_manager_v1
+when the compositor offered version 2, so compositors that offer version 1
+always got Wine's own title bar and frame. Bind at the offered version,
+up to 2.
+
+Rebased onto wine-tkg 11.23 from GE-Proton11-17 (fixes GE issue 955):
+https://github.com/GloriousEggroll/proton-ge-custom/blob/GE-Proton11-17/patches/wine-hotfixes/pending/winewayland-bind-xdg-decoration-manager-version-1.patch
+Fix by procyonid.
+---
+ dlls/winewayland.drv/wayland.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland.c b/dlls/winewayland.drv/wayland.c
+index ae3daff..fa1094e 100644
+--- a/dlls/winewayland.drv/wayland.c
++++ b/dlls/winewayland.drv/wayland.c
+@@ -237,9 +237,9 @@ static void registry_handle_global(void *data, struct wl_registry *registry,
+     else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0)
+     {
+         if (wayland_disable_ssd()) return;
+-        if (version < 2) return;
+         process_wayland.zxdg_decoration_manager_v1 =
+-            wl_registry_bind(registry, id, &zxdg_decoration_manager_v1_interface, 2);
++            wl_registry_bind(registry, id, &zxdg_decoration_manager_v1_interface,
++                             version < 2 ? version : 2);
+     }
+ #ifdef WL_FIXES_ACK_GLOBAL_REMOVE
+     else if (strcmp(interface, "wl_fixes") == 0)

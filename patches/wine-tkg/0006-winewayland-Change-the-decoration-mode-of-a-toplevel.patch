@@ -1,0 +1,195 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: GloriousEggroll <gloriouseggroll@gmail.com>
+Date: Tue, 1 Dec 2026 05:02:10 +0000
+Subject: [PATCH 6/6] winewayland: Change the decoration mode of a toplevel
+ instead of creating its decoration later.
+
+Patch 0086 creates a zxdg_toplevel_decoration_v1 when an already mapped
+toplevel gains a caption. xdg-decoration version 1 forbids creating one
+for a toplevel that has a buffer attached or committed: the compositor
+raises unconfigured_buffer and drops the connection.
+
+Give every toplevel its decoration object when it is created, with the
+client side mode for a window without a caption, and only change the
+mode afterwards. This needs nothing from version 2.
+
+- The configures of a window without a caption carry no decoration
+  mode, as before. The mode that the compositor sent last is kept, and
+  it is what a window is laid out with when it gains a caption: wlroots
+  sends no mode when the one it answers with is the one we acked last.
+- A minimized window keeps the mode it has. Its rectangles say nothing
+  about its caption.
+
+Rebased onto wine-tkg 11.23 from GE-Proton11-17 (GE issue 1063), which
+replaced the earlier fix that recreated the toplevel role instead:
+https://github.com/GloriousEggroll/proton-ge-custom/blob/GE-Proton11-17/patches/wine-hotfixes/pending/winewayland-change-the-decoration-mode-of-a-toplevel-instead-of-replacing-its-role.patch
+Its re-request of the mode after leaving fullscreen, for labwc dropping
+a mode asked for while fullscreen, is left out.
+---
+ dlls/winewayland.drv/wayland_surface.c | 53 +++++++++++++++++++-------
+ dlls/winewayland.drv/waylanddrv.h      |  2 +
+ dlls/winewayland.drv/window.c          | 18 ++++++++-
+ 3 files changed, 58 insertions(+), 15 deletions(-)
+
+diff --git a/dlls/winewayland.drv/wayland_surface.c b/dlls/winewayland.drv/wayland_surface.c
+index 0a3af2c..358565a 100644
+--- a/dlls/winewayland.drv/wayland_surface.c
++++ b/dlls/winewayland.drv/wayland_surface.c
+@@ -281,7 +281,13 @@ static void zxdg_toplevel_decoration_v1_configure(void *user_data,
+         if ((surface = data->wayland_surface) && wayland_surface_is_toplevel(surface))
+         {
+             TRACE("hwnd=%p mode=%u\n", hwnd, mode);
+-            surface->pending.decor = mode;
++            /* The configures of a window without a caption carry no mode,
++             * as when such a toplevel had no decoration object. The mode is
++             * kept for the time the window gains a caption: wlroots sends no
++             * mode when it is the one we acked last, so no answer to our
++             * request means that this one still holds. */
++            surface->decoration_mode = mode;
++            if (surface->server_decoration) surface->pending.decor = mode;
+         }
+         wayland_win_data_release(data);
+     }
+@@ -435,7 +441,31 @@ static void wayland_surface_init_fractional_scale(struct wayland_surface *surfac
+         surface->hwnd);
+ }
+ 
+-static void wayland_surface_init_decoration(struct wayland_surface *surface)
++static void wayland_surface_set_decoration_mode(struct wayland_surface *surface, BOOL server_decor)
++{
++    if (!surface->zxdg_toplevel_decoration_v1) return;
++    if (surface->server_decoration == server_decor) return;
++
++    TRACE("hwnd=%p %s side decorations\n", surface->hwnd, server_decor ? "server" : "client");
++
++    surface->server_decoration = server_decor;
++    zxdg_toplevel_decoration_v1_set_mode(
++        surface->zxdg_toplevel_decoration_v1,
++        server_decor ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
++                     : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
++    if (!server_decor)
++    {
++        surface->pending.decor = surface->requested.decor = 0;
++        surface->processing.decor = surface->current.decor = 0;
++    }
++}
++
++/* Every toplevel gets its decoration object here, before its first buffer:
++ * one can't be created for a toplevel that has a buffer attached or
++ * committed, the compositor raises unconfigured_buffer and drops our
++ * connection. A window can gain a caption at any time, e.g. when it leaves
++ * fullscreen, and then only the mode has to change. */
++static void wayland_surface_init_decoration(struct wayland_surface *surface, BOOL server_decor)
+ {
+     if (!process_wayland.zxdg_decoration_manager_v1) return;
+ 
+@@ -453,9 +483,12 @@ static void wayland_surface_init_decoration(struct wayland_surface *surface)
+         return;
+     }
+ 
++    surface->server_decoration = server_decor;
++    surface->decoration_mode = 0;
+     zxdg_toplevel_decoration_v1_set_mode(
+         surface->zxdg_toplevel_decoration_v1,
+-        ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
++        server_decor ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE
++                     : ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+     zxdg_toplevel_decoration_v1_add_listener(
+         surface->zxdg_toplevel_decoration_v1,
+         &zxdg_toplevel_decoration_listener,
+@@ -478,15 +511,7 @@ void wayland_surface_make_toplevel(struct wayland_surface *surface, BOOL server_
+     {
+         if (!process_wayland.zxdg_decoration_manager_v1) return;
+ 
+-        if (!server_decor && surface->zxdg_toplevel_decoration_v1)
+-        {
+-            zxdg_toplevel_decoration_v1_destroy(surface->zxdg_toplevel_decoration_v1);
+-            surface->zxdg_toplevel_decoration_v1 = NULL;
+-            surface->pending.decor = surface->current.decor = 0;
+-        }
+-        else if (server_decor && !surface->zxdg_toplevel_decoration_v1)
+-            wayland_surface_init_decoration(surface);
+-
++        wayland_surface_set_decoration_mode(surface, server_decor);
+         wl_surface_commit(surface->wl_surface);
+         wl_display_flush(process_wayland.wl_display);
+ 
+@@ -516,7 +541,7 @@ void wayland_surface_make_toplevel(struct wayland_surface *surface, BOOL server_
+ 
+     wayland_surface_init_fractional_scale(surface, 1.0);
+ 
+-    if (server_decor) wayland_surface_init_decoration(surface);
++    wayland_surface_init_decoration(surface, server_decor);
+ 
+     wl_surface_commit(surface->wl_surface);
+     wl_display_flush(process_wayland.wl_display);
+@@ -610,6 +635,8 @@ void wayland_surface_clear_role(struct wayland_surface *surface)
+             zxdg_toplevel_decoration_v1_destroy(surface->zxdg_toplevel_decoration_v1);
+             surface->zxdg_toplevel_decoration_v1 = NULL;
+         }
++        surface->server_decoration = FALSE;
++        surface->decoration_mode = 0;
+ 
+         if (surface->xdg_toplevel)
+         {
+diff --git a/dlls/winewayland.drv/waylanddrv.h b/dlls/winewayland.drv/waylanddrv.h
+index 64ebd38..56cb604 100644
+--- a/dlls/winewayland.drv/waylanddrv.h
++++ b/dlls/winewayland.drv/waylanddrv.h
+@@ -298,6 +298,8 @@ struct wayland_surface
+             struct xdg_toplevel *xdg_toplevel;
+             struct xdg_toplevel_icon_v1 *xdg_toplevel_icon;
+             struct zxdg_toplevel_decoration_v1 *zxdg_toplevel_decoration_v1;
++            BOOL server_decoration; /* the decoration mode we asked for */
++            enum zxdg_toplevel_decoration_v1_mode decoration_mode; /* the last one the compositor sent */
+         };
+         struct
+         {
+diff --git a/dlls/winewayland.drv/window.c b/dlls/winewayland.drv/window.c
+index 5d0be8c..b02d1e2 100644
+--- a/dlls/winewayland.drv/window.c
++++ b/dlls/winewayland.drv/window.c
+@@ -172,6 +172,8 @@ static void reapply_cursor_clipping(void)
+     NtUserSetThreadDpiAwarenessContext(context);
+ }
+ 
++static BOOL wayland_surface_is_client_decorated(struct wayland_surface *surface);
++
+ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *data, struct wayland_surface *owner_surface)
+ {
+     struct wayland_surface *surface;
+@@ -211,11 +213,19 @@ static BOOL wayland_win_data_create_wayland_surface(struct wayland_win_data *dat
+     wl_surface_set_input_region(surface->wl_surface, input_region);
+     if (input_region) wl_region_destroy(input_region);
+ 
+-    if (!EqualRect(&data->rects.visible, &data->rects.window)
++    /* A window that has its own caption because of the compositor's
++     * decoration mode still asks for server side decorations: the compositor
++     * has not answered that yet, or leaves the decorations to us. */
++    if ((!EqualRect(&data->rects.visible, &data->rects.window) ||
++         (data->managed && surface->role == WAYLAND_SURFACE_ROLE_TOPLEVEL &&
++          wayland_surface_is_client_decorated(surface)))
+         && is_decoration_enabled(style, exstyle))
+     {
+         server_decor = TRUE;
+     }
++    /* the rectangles of a minimized window say nothing about its caption */
++    if ((style & WS_MINIMIZE) && surface->role == WAYLAND_SURFACE_ROLE_TOPLEVEL)
++        server_decor = surface->server_decoration;
+ 
+     /* If the window is a visible toplevel make it a wayland
+      * xdg_toplevel. Otherwise keep it role-less to avoid polluting the
+@@ -832,8 +842,12 @@ static BOOL wayland_surface_is_client_decorated(struct wayland_surface *surface)
+ {
+     const struct wayland_surface_config *config =
+         surface->processing.serial ? &surface->processing : &surface->current;
++    enum zxdg_toplevel_decoration_v1_mode mode = config->decor;
++
++    /* no configure with a mode yet since the window gained its caption */
++    if (!mode && surface->role == WAYLAND_SURFACE_ROLE_TOPLEVEL) mode = surface->decoration_mode;
+ 
+-    return config->decor == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
++    return mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+ }
+ 
+ /***********************************************************************

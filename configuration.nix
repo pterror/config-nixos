@@ -399,7 +399,16 @@ in
       })
       quickshell
       inputs.hermes-agent.packages.${system}.default
-      inputs.nix-gaming.packages.${system}.wine-tkg
+      # The Wayland driver can't show Vulkan presented into a window whose
+      # toplevel belongs to another process, which is how CEF's GPU process
+      # draws (e.g. the Minecraft Launcher): Wayland subsurfaces can't cross
+      # clients. Wine 11.23 added cross-process swapchains for OpenGL only; these
+      # local patches (not upstream yet) build on them: 0001 fixes all three
+      # remote swapchain resources aliasing one texture, 0002 routes
+      # cross-process Vulkan presents through those swapchains.
+      (inputs.nix-gaming.packages.${system}.wine-tkg.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ lib.filesystem.listFilesRecursive ./patches/wine-tkg;
+      }))
       samba
       keepassxc
       itch
