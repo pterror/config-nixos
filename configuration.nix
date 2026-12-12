@@ -221,6 +221,7 @@ in
       "claude-code"
       "vscode"
       "wyldfire"
+      "unrar"
     ];
   hardware = {
     rasdaemon.enable = true;
@@ -362,7 +363,6 @@ in
       htop
       bat
       lact
-      luajit
       (pkgs.callPackage ./modules/claude-code.nix {})
       (pkgs.callPackage ./modules/codex.nix {})
       (pkgs.callPackage ./modules/wfhelper.nix {})
@@ -429,6 +429,9 @@ in
       _7zz
       krita
       appimage-run
+      llama-cpp-vulkan
+      ncdu
+      unrar
     ]
     ++ inputs.qti.packages.${system}.qti-all;
   fonts.packages = with pkgs; [
