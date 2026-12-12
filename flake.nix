@@ -21,6 +21,8 @@
     modum-font.inputs.nixpkgs.follows = "nixpkgs";
     miku-cursor.url = "path:./flakes/miku-cursor";
     miku-cursor.inputs.nixpkgs.follows = "nixpkgs";
+    run-game.url = "git+file:///home/me/git/rhizone/run-game";
+    run-game.flake = false;
     stardust-telescope.url = "github:StardustXR/telescope";
     stardust-telescope.inputs.nixpkgs.follows = "nixpkgs";
     vesktop-pkg-source.url = "github:NixOS/nixpkgs/73d14d1336eb90b63c5876ac05de6b7dffd0bb91";

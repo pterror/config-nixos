@@ -366,6 +366,7 @@ in
       (pkgs.callPackage ./modules/claude-code.nix {})
       (pkgs.callPackage ./modules/codex.nix {})
       (pkgs.callPackage ./modules/wfhelper.nix {})
+      (pkgs.callPackage ./modules/run-game.nix { src = inputs.run-game; })
       (writeShellScriptBin "comfyui" ''
         output=/mnt/ssd/ai/comfyui-output
         configs=(${comfyModelPaths})

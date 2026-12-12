@@ -834,10 +834,27 @@
         "nixpkgs": "nixpkgs_4",
         "pointfree-font": "pointfree-font",
         "qti": "qti",
+        "run-game": "run-game",
         "stardust-telescope": "stardust-telescope",
         "string-literal-font": "string-literal-font",
         "unicorn-scribbles-font": "unicorn-scribbles-font",
         "vesktop-pkg-source": "vesktop-pkg-source"
+      }
+    },
+    "run-game": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796563482,
+        "narHash": "sha256-iihNLwAggF+eyToRusm1B1Kx8srymvw2eQYO4AFIt90=",
+        "ref": "refs/heads/master",
+        "rev": "8ff8904b58cf01e7d606d0bcef32d9ed471827cb",
+        "revCount": 64,
+        "type": "git",
+        "url": "file:///home/me/git/rhizone/run-game"
+      },
+      "original": {
+        "type": "git",
+        "url": "file:///home/me/git/rhizone/run-game"
       }
     },
     "server": {
