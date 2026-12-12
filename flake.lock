@@ -709,6 +709,26 @@
         "type": "github"
       }
     },
+    "pipewire-screenaudio": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1786317502,
+        "narHash": "sha256-uogVJWnhKqC0Y2ZKReJPR3UTCnPUmbgvu6qmRNZbwik=",
+        "owner": "IceDBorn",
+        "repo": "pipewire-screenaudio",
+        "rev": "455390dcb732322ba1a52f744424c4ea81b47f88",
+        "type": "github"
+      },
+      "original": {
+        "owner": "IceDBorn",
+        "repo": "pipewire-screenaudio",
+        "type": "github"
+      }
+    },
     "pointfree-font": {
       "inputs": {
         "nixpkgs": [
@@ -832,6 +852,7 @@
         "nix-gaming": "nix-gaming",
         "nixowos": "nixowos",
         "nixpkgs": "nixpkgs_4",
+        "pipewire-screenaudio": "pipewire-screenaudio",
         "pointfree-font": "pointfree-font",
         "qti": "qti",
         "run-game": "run-game",

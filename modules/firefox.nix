@@ -1,6 +1,9 @@
 { pkgs, my-config, inputs, ... }:
 {
   enable = true;
+  nativeMessagingHosts.packages = [
+    inputs.pipewire-screenaudio.packages.${pkgs.stdenv.hostPlatform.system}.default
+  ];
   wrapperConfig = {
     speechSynthesisSupport = true;
   };
@@ -53,6 +56,10 @@
     DontCheckDefaultBrowser = true;
     ExtensionUpdate = true;
     ExtensionSettings = {
+      "pipewire-screenaudio@icenjim" = {
+        installation_mode = "force_installed";
+        install_url = "https://addons.mozilla.org/firefox/downloads/latest/pipewire-screenaudio/latest.xpi";
+      };
       "addon@darkreader.org" = {
         installation_mode = "force_installed";
         install_url = "https://addons.mozilla.org/firefox/downloads/latest/darkreader/latest.xpl";
