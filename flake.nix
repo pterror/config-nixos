@@ -25,6 +25,7 @@
     miku-cursor.inputs.nixpkgs.follows = "nixpkgs";
     stardust-telescope.url = "github:StardustXR/telescope";
     stardust-telescope.inputs.nixpkgs.follows = "nixpkgs";
+    vesktop-pkg-source.url = "github:NixOS/nixpkgs/73d14d1336eb90b63c5876ac05de6b7dffd0bb91";
     gemini-pkg-source.url = "github:ljxfstorm/nixpkgs/d193ce311bd02bd9676784594691d1c2c4ce7fbd";
     # NOTE: deliberately not `follows`-ing nixpkgs: hermes-agent pins its own
     # nixpkgs for the python/node dependency set, and overriding it breaks the

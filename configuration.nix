@@ -24,23 +24,12 @@ let
     moss_profile:
       custom_nodes: ${comfyModels}/moss-profile/custom_nodes
   '';
-  # Vesktop 1.6.8's venmic can fail to connect sources chosen in its picker.
-  # Upstream supports replacing the addon: https://github.com/Vencord/venmic/issues/49
-  # Drop this backport when nixpkgs supplies Vesktop 1.6.9 or later.
-  vesktop-audio-fixed =
-    if lib.versionAtLeast pkgs.vesktop.version "1.6.9" then pkgs.vesktop
-    else pkgs.vesktop.overrideAttrs (old: {
-      postInstall = (old.postInstall or "") + ''
-        tar -xzf ${pkgs.fetchurl {
-          url = "https://registry.npmjs.org/@vencord/venmic/-/venmic-7.2.5.tgz";
-          hash = "sha256-w7FFsrAgodSyKna7c1qRJfg0glg+ENd1dsb+78OVlaE=";
-        }} --strip-components=1 -C "$TMPDIR" package/prebuilds
-        for arch in x64 arm64; do
-          install -m644 "$TMPDIR/prebuilds/venmic-addon-linux-$arch/node-napi-v7.node" \
-            "$out/opt/Vesktop/resources/app.asar.unpacked/static/dist/venmic-$arch.node"
-        done
-      '';
-    });
+  # Use the upstream 1.7.2 backport until the main nixpkgs pin catches up.
+  vesktop =
+    if lib.versionAtLeast pkgs.vesktop.version "1.7.2" then
+      pkgs.vesktop
+    else
+      inputs.vesktop-pkg-source.legacyPackages.${system}.vesktop;
   # session-desktop's pnpm-lock.yaml is missing an "integrity" field for a
   # GitHub-release tarball dep (@emoji-mart/data), which makes pnpm's
   # frozen-lockfile install refuse to proceed. Skip that verification step.
@@ -421,7 +410,7 @@ in
           --extra-model-paths-config "''${configs[@]}" "$@"
       '')
       godot
-      vesktop-audio-fixed
+      vesktop
       github-cli
       amdgpu_top
       nixd

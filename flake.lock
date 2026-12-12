@@ -857,7 +857,8 @@
         "qti": "qti",
         "stardust-telescope": "stardust-telescope",
         "string-literal-font": "string-literal-font",
-        "unicorn-scribbles-font": "unicorn-scribbles-font"
+        "unicorn-scribbles-font": "unicorn-scribbles-font",
+        "vesktop-pkg-source": "vesktop-pkg-source"
       }
     },
     "server": {
@@ -965,6 +966,22 @@
       "original": {
         "owner": "pyproject-nix",
         "repo": "uv2nix",
+        "type": "github"
+      }
+    },
+    "vesktop-pkg-source": {
+      "locked": {
+        "lastModified": 1796168789,
+        "narHash": "sha256-YZxZ4D0Xt+CjwxJGOXmRCX0L4svkfRsV/Fz9gEkAi4g=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "73d14d1336eb90b63c5876ac05de6b7dffd0bb91",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "73d14d1336eb90b63c5876ac05de6b7dffd0bb91",
         "type": "github"
       }
     }
