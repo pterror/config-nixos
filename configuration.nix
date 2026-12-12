@@ -456,6 +456,12 @@ in
       homeDirectory = "/home/${username}";
       helper = import ./lib/mkUserConfig.nix { inherit pkgs lib; };
       mkCfg = helper.mkUserConfig { inherit username homeDirectory; };
+      inherit (import ./lib/wine-prefix-dlls.nix { inherit pkgs lib; }) mkWinePrefixDlls;
+      mkWineDlls = prefix: options: mkWinePrefixDlls ({
+        user = username;
+        group = config.users.users.${username}.group;
+        prefix = "${homeDirectory}/${prefix}";
+      } // options);
     in
     lib.concatStrings [
       (mkCfg { path = ".config/hypr/hyprland.lua"; config = ./config/hyprland.nix; inherit args; })
@@ -470,6 +476,7 @@ in
       (mkCfg { path = ".config/fish/functions/cimg.fish"; config = ./config/fish_cimg.nix; inherit args; })
       (mkCfg { path = ".config/fish/functions/cimgc.fish"; config = ./config/fish_cimgc.nix; inherit args; })
       (mkCfg { path = ".config/fish/functions/cimg1.fish"; config = ./config/fish_cimg1.nix; inherit args; })
+      (mkWineDlls ".wine" { waylandGraphics = true; })
     ];
   xdg.portal = {
     enable = true;
