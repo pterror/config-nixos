@@ -402,7 +402,6 @@ in
       inputs.nix-gaming.packages.${system}.wine-tkg
       samba
       keepassxc
-      ntfs3g
       itch
       proton-vpn
       vscode
