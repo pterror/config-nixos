@@ -7,6 +7,23 @@
 }@args:
 let
   system = pkgs.stdenv.hostPlatform.system;
+  comfyModels = "/mnt/ssd/ai/comfyui-models";
+  comfyModelPaths = pkgs.writeText "comfyui-model-paths.yaml" ''
+    ssd_models:
+      base_path: ${comfyModels}
+      is_default: true
+      diffusion_models: diffusion_models
+      text_encoders: text_encoders
+      vae: vae
+      loras: loras
+    sd_checkpoints:
+      base_path: /mnt/ssd/ai/sd
+      checkpoints: .
+  '';
+  comfyMossProfile = pkgs.writeText "comfyui-moss-profile.yaml" ''
+    moss_profile:
+      custom_nodes: ${comfyModels}/moss-profile/custom_nodes
+  '';
   # Vesktop 1.6.8's venmic can fail to connect sources chosen in its picker.
   # Upstream supports replacing the addon: https://github.com/Vencord/venmic/issues/49
   # Drop this backport when nixpkgs supplies Vesktop 1.6.9 or later.
@@ -385,6 +402,24 @@ in
       (pkgs.callPackage ./modules/claude-code.nix {})
       (pkgs.callPackage ./modules/codex.nix {})
       (pkgs.callPackage ./modules/wfhelper.nix {})
+      (writeShellScriptBin "comfyui" ''
+        output=/mnt/ssd/ai/comfyui-output
+        configs=(${comfyModelPaths})
+        if [[ "''${1:-}" == --profile-moss ]]; then
+          if [[ ! -f ${comfyModels}/moss-profile/custom_nodes/moss_step_profile/__init__.py ]]; then
+            echo "MOSS profiler missing from ${comfyModels}/moss-profile" >&2
+            exit 1
+          fi
+          export ROCPROFILER_REGISTER_ENABLED=1
+          configs+=(${comfyMossProfile})
+          shift
+        fi
+        mkdir -p "$output"
+        export HIP_VISIBLE_DEVICES=0
+        exec ${lib.getExe (pkgs.callPackage ./modules/comfyui { })} \
+          --listen --gpu-only --output-directory "$output" \
+          --extra-model-paths-config "''${configs[@]}" "$@"
+      '')
       godot
       vesktop-audio-fixed
       github-cli
