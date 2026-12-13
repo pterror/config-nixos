@@ -25,6 +25,8 @@
     miku-cursor.inputs.nixpkgs.follows = "nixpkgs";
     run-game.url = "git+file:///home/me/git/rhizone/run-game";
     run-game.flake = false;
+    composer.url = "git+file:///home/me/git/rhizone/composer";
+    composer.inputs.nixpkgs.follows = "nixpkgs";
     stardust-telescope.url = "github:StardustXR/telescope";
     stardust-telescope.inputs.nixpkgs.follows = "nixpkgs";
     vesktop-pkg-source.url = "github:NixOS/nixpkgs/73d14d1336eb90b63c5876ac05de6b7dffd0bb91";
@@ -51,6 +53,17 @@
           inputs.nixowos.nixosModules.default
           impermanence.nixosModules.impermanence
           ./configuration.nix
+          inputs.composer.nixosModules.default
+          {
+            services.holes.enable = true;
+            environment.persistence."/persistent".directories = [
+              {
+                directory = "/var/lib/holes";
+                user = "holes";
+                group = "holes";
+              }
+            ];
+          }
         ];
       };
     };

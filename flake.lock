@@ -22,6 +22,26 @@
         "type": "github"
       }
     },
+    "composer": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797099455,
+        "narHash": "sha256-TujA+u8AxrMJIB1pST/PrFQ+ulFWMqcGb10NwizEIbg=",
+        "ref": "refs/heads/master",
+        "rev": "71bae610ca3c02751828bb296f37b436480d9031",
+        "revCount": 1,
+        "type": "git",
+        "url": "file:///home/me/git/rhizone/composer"
+      },
+      "original": {
+        "type": "git",
+        "url": "file:///home/me/git/rhizone/composer"
+      }
+    },
     "crane": {
       "inputs": {
         "nixpkgs": [
@@ -842,6 +862,7 @@
     },
     "root": {
       "inputs": {
+        "composer": "composer",
         "gemini-pkg-source": "gemini-pkg-source",
         "hermes-agent": "hermes-agent",
         "impermanence": "impermanence",
