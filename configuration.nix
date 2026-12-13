@@ -263,7 +263,7 @@ in
   programs = {
     fish = import ./programs/fish.nix;
     direnv.enable = true;
-    git.enable = true;
+    git = import ./programs/git.nix { inherit pkgs; };
     nh = {
       enable = true;
       flake = "/home/me/git/config-nixos";
