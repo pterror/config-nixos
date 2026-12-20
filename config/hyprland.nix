@@ -178,7 +178,7 @@ let
   hl.bind(mod .. " + C", hl.dsp.window.close())
   hl.bind(mod .. " + M", hl.dsp.exit())
   hl.bind(mod .. " + V", hl.dsp.window.float({ action = "toggle" }))
-  hl.bind(mod .. " + R", hl.dsp.global("quickshell:launcher:toggle"))
+  hl.bind(mod .. " + space", hl.dsp.global("quickshell:launcher:toggle"))
   hl.bind(mod .. " + P", hl.dsp.window.pseudo())
   hl.bind(mod .. " + Z", hl.dsp.workspace.toggle_special("magic"))
   hl.bind(mod .. " + SHIFT + Z", hl.dsp.window.move({ workspace = "special:magic" }))
