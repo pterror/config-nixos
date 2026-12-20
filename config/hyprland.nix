@@ -1,4 +1,9 @@
-{ pkgs, inputs, ... }:
+{
+  config,
+  pkgs,
+  inputs,
+  ...
+}:
 let
   system = pkgs.stdenv.hostPlatform.system;
   mod = "SUPER";
@@ -50,22 +55,8 @@ let
       '';
     }
   }/bin/rgb-toggle";
-  vtuber-start = "${
-    pkgs.writeShellApplication {
-      name = "vtuber-start";
-      runtimeInputs = [
-        pkgs.openseeface
-        pkgs.obs-studio
-        pkgs.steam
-      ];
-      text = ''
-        facetracker &
-        obs --startvirtualcam &
-        steam steam://rungameid/1325860 &
-        wait
-      '';
-    }
-  }/bin/vtuber-start";in
+  vtuber = config.services.vtuber;
+in
 ''
   -- Commands are JSON-quoted by Nix, which also provides valid Lua strings.
   hl.on("hyprland.start", function()
@@ -173,9 +164,21 @@ let
   hl.bind(mod .. " + E", hl.dsp.exec_cmd(${builtins.toJSON file-browser}))
   hl.bind(mod .. " + D", hl.dsp.exec_cmd("headless-dpms-toggle"))
   hl.bind(mod .. " + F", hl.dsp.exec_cmd(${builtins.toJSON rgb-toggle}))
-  hl.bind(mod .. " + SHIFT + A", hl.dsp.exec_cmd(${builtins.toJSON vtuber-start}))
   hl.bind(mod .. " + SHIFT + D", hl.dsp.exec_cmd("headless-toggle"))
-  hl.bind(mod .. " + C", hl.dsp.window.close())
+''
++ (
+  if vtuber.enable then
+    ''
+      vtuber = dofile(${builtins.toJSON "${vtuber.hyprlandLuaFile}"})
+      hl.bind(mod .. " + SHIFT + A", hl.dsp.exec_cmd(${builtins.toJSON "${vtuber.cli} toggle"}))
+      hl.bind(mod .. " + C", vtuber.close_or_hide)
+    ''
+  else
+    ''
+      hl.bind(mod .. " + C", hl.dsp.window.close())
+    ''
+)
++ ''
   hl.bind(mod .. " + M", hl.dsp.exit())
   hl.bind(mod .. " + V", hl.dsp.window.float({ action = "toggle" }))
   hl.bind(mod .. " + space", hl.dsp.global("quickshell:launcher:toggle"))

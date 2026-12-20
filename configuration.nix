@@ -59,6 +59,7 @@ in
     ./modules/chub-activity.nix
     ./modules/monitor-brightness.nix
     ./modules/headless-idle.nix
+    ./modules/vtuber.nix
     ./modules/wf-ptrace.nix
     ./modules/steam-libraries.nix
     ./modules/desktop-theme.nix
@@ -90,6 +91,7 @@ in
   # like the Corsair RGB DIMMs are already reachable via hardware.i2c.
   services.hardware.openrgb.enable = true;
   services.headless-idle.enable = true;
+  services.vtuber.enable = true;
   documentation.nixos.enable = false;
 
   nix.settings = {
