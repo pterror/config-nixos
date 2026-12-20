@@ -74,6 +74,7 @@ in
     enable = true;
     schedule = "*:00,30";
     extraArgs = [ "--incremental" ];
+    wireguardConfig = "/home/me/.config/wireguard/proton-il287.conf";
   };
   services.chub-activity = {
     enable = true;
