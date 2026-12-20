@@ -11,6 +11,16 @@
 }:
 let
   cfg = config.services.chub-activity;
+  mirrorerCfg = config.services.chub-mirrorer;
+
+  # The per-exit chub state is shared with chub-mirrorer, whose netns this
+  # runs in; see its exitStateDir and minRequestGapMs options.
+  exitEnv = [
+    "CHUB_EXIT_STATE_DIR=${mirrorerCfg.exitStateDir}"
+  ]
+  ++ lib.optional (
+    mirrorerCfg.minRequestGapMs != null
+  ) "CHUB_MIN_REQUEST_GAP_MS=${toString mirrorerCfg.minRequestGapMs}";
 
   runScript = pkgs.writeShellApplication {
     name = "chub-activity-run";
@@ -24,7 +34,7 @@ let
       set -euo pipefail
       exec ip netns exec "${cfg.netns}" \
         runuser -u "${cfg.user}" -- \
-        env HOME="/home/${cfg.user}" PATH="${
+        env HOME="/home/${cfg.user}" ${lib.escapeShellArgs exitEnv} PATH="${
           lib.makeBinPath [
             pkgs.bun
             pkgs.coreutils

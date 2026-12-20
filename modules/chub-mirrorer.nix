@@ -13,6 +13,13 @@
 let
   cfg = config.services.chub-mirrorer;
 
+  # Environment shared with chub-activity (modules/chub-activity.nix): both
+  # keep chub rate limits, blocks and request pacing per exit in this state.
+  exitEnv = [
+    "CHUB_EXIT_STATE_DIR=${cfg.exitStateDir}"
+  ]
+  ++ lib.optional (cfg.minRequestGapMs != null) "CHUB_MIN_REQUEST_GAP_MS=${toString cfg.minRequestGapMs}";
+
   hostVeth = "veth-chub";
   nsVeth = "veth-chub-ns";
   vethHostAddr = "10.200.200.1";
@@ -106,6 +113,19 @@ let
       done
       ip -n "$NETNS" link set "$WG_IF" up
       ip -n "$NETNS" link set lo up
+
+      # Name the exit for processes in the netns: chub-mirrorer and
+      # chub-activity keep rate limits per exit, keyed by this alias. The
+      # exit is the (first) peer's endpoint address.
+      ENDPOINT="$(ip netns exec "$NETNS" wg show "$WG_IF" endpoints | cut -f2 | head -n1)"
+      EXIT_ADDR="''${ENDPOINT%:*}"
+      EXIT_ADDR="''${EXIT_ADDR#[}"
+      EXIT_ADDR="''${EXIT_ADDR%]}"
+      if [ -z "$EXIT_ADDR" ] || [ "$EXIT_ADDR" = "(none)" ]; then
+        echo "chub-mirrorer: no peer Endpoint in $CONF" >&2
+        exit 1
+      fi
+      ip -n "$NETNS" link set "$WG_IF" alias "chub-exit $EXIT_ADDR"
 
       ip link add "${hostVeth}" type veth peer name "${nsVeth}" netns "$NETNS"
       ip address add "${vethHostAddr}/30" dev "${hostVeth}"
@@ -215,7 +235,7 @@ let
       set -euo pipefail
       exec ip netns exec "${cfg.netns}" \
         runuser -u "${cfg.user}" -- \
-        env HOME="/home/${cfg.user}" NAMESPACE=all PATH="${
+        env HOME="/home/${cfg.user}" NAMESPACE=all ${lib.escapeShellArgs exitEnv} PATH="${
           lib.makeBinPath [
             pkgs.bun
             pkgs.coreutils
@@ -269,6 +289,29 @@ in
         If non-null, a systemd OnCalendar expression that triggers
         chub-mirrorer.service on a timer (e.g. "hourly", "*:0/30",
         "daily"). Null disables the timer; start manually instead.
+      '';
+    };
+
+    exitStateDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/home/${cfg.user}/.local/state/chub-exit";
+      description = ''
+        Directory (created by the programs, so writable by `user`) holding
+        the chub rate limits, blocks and request pacing that chub-mirrorer and
+        chub-activity share per network exit. The default is also what both
+        programs use when run by hand as `user`.
+      '';
+    };
+
+    minRequestGapMs = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.unsigned;
+      default = null;
+      example = 5000;
+      description = ''
+        Minimum milliseconds between requests to one chub site (chub.ai,
+        charhub.io, …) through the exit, across chub-mirrorer and
+        chub-activity together. Null uses the programs' default
+        (DEFAULT_MIN_REQUEST_GAP_MS in their chubGate.ts, 10000).
       '';
     };
 
