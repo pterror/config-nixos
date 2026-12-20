@@ -65,21 +65,35 @@
         defaultModel = "/home/me/ai/llm/gemma-4-26B-A4B-it-UD-Q4_K_S.gguf";
       };
 
+      # Gemma 4 31B dense: UD-Q4_K_XL (~18.8GB weights). Measured at 32k ctx:
+      # ~23.6GB VRAM total with the desktop, ~27 tok/s generation.
+      # Same port as serve-gemma: they don't both fit in VRAM, so run one at a time.
+      serve-gemma31 = mkServer {
+        name = "gemma31";
+        backend = llama-vulkan;
+        extraArgs = "--device Vulkan0";
+        port = 8081;
+        ctxSize = 32768;
+        parallel = 1;
+        defaultModel = "/home/me/ai/llm/gemma-4-31B-it-UD-Q4_K_XL.gguf";
+      };
+
     in {
       lib = { inherit rocmEnv; };
 
       packages.${system} = {
-        inherit llama llama-vulkan serve-qwen serve-gemma;
+        inherit llama llama-vulkan serve-qwen serve-gemma serve-gemma31;
         default = llama;
       };
 
       apps.${system} = {
         serve-qwen  = { type = "app"; program = "${serve-qwen}/bin/serve-qwen"; };
         serve-gemma = { type = "app"; program = "${serve-gemma}/bin/serve-gemma"; };
+        serve-gemma31 = { type = "app"; program = "${serve-gemma31}/bin/serve-gemma31"; };
       };
 
       devShells.${system}.default = pkgs.mkShell {
-        packages = [ llama serve-qwen serve-gemma ];
+        packages = [ llama serve-qwen serve-gemma serve-gemma31 ];
         env = rocmEnv;
       };
     };

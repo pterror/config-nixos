@@ -493,6 +493,7 @@ in
       amdgpu_top
       nixd
       inputs.llm.packages.${system}.serve-gemma
+      inputs.llm.packages.${system}.serve-gemma31
       (inputs.marinara.packages.${system}.marinara-engine.override {
         llama-cpp = inputs.llm.packages.${system}.llama;
         wrapperEnv = inputs.llm.lib.rocmEnv;
