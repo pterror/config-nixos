@@ -298,6 +298,68 @@ in
       # release the client buffers they sampled once their GPU work completes.
       # Window capture renders the window regardless of presentation: every
       # live popup, at full alpha, whether or not it accepts input.
+      #
+      # hidden-window-capture: a window capture frame is taken immediately for
+      # the first frame of a session, the first frame after its constraints
+      # (format, and buffer size from the window's settled size and scale,
+      # so an animated resize is one change; each copy draws the window and
+      # all its surfaces at its own buffer's size and rechecks them first)
+      # change, and toplevel-export ignore_damage; otherwise when what the
+      # window renders changes (a commit of any of its surfaces, a subsurface
+      # or popup mapping, unmapping or going away) or,
+      # with the cursor overlaid, when anything the drawn cursor depends on
+      # changes (its position or image, focus, the window's position; it is
+      # placed in the client's input coordinates);
+      # never because a monitor composed. Captured content no monitor draws is
+      # released to the client once, as a presentation releases it. Window
+      # captures never block direct scanout or request mirror copies, since
+      # they don't read the monitor's output. When a session's constraints
+      # change, clients get the new constraints first, then each waiting frame
+      # whose buffer no longer fits fails (ext-image-copy-capture reason
+      # buffer_constraints) and a window's other waiting frames copy at once.
+      # Capture lifetimes: Hyprland's own model (protocol objects own their
+      # screenshare frame; ext sessions own their screenshare session,
+      # toplevel-export and screencopy share one per client and source; a
+      # session's end fails its captured frames), applied to every capture
+      # protocol. A source (an ext source, a toplevel-export window, a
+      # screencopy wl_output) is gone once its window unmaps or its output is
+      # disconnected or disabled, and stays gone. A session starts only for a
+      # window that is mapped and on a monitor, or an enabled output; otherwise
+      # it is stopped from the start (ext: stopped at once; toplevel-export
+      # and screencopy: the frame fails, once per request, as those protocols
+      # have no session object). A window session follows the window to
+      # another monitor (constraints from the new monitor's scale and format,
+      # by the rule above) and, while the window has no monitor, keeps its
+      # constraints and its frames wait; whether the window is visible and
+      # DPMS never matter. A session ends once: when its source is gone, its
+      # object is destroyed or its client disconnects. Then each captured
+      # frame of it that has no result yet fails (ext-image-copy-capture
+      # reason stopped), one whose copy is still being written included;
+      # then the client is told (ext stopped) unless it destroyed the
+      # session itself. An ended session never copies; a session counts as
+      # screencasting while its client keeps requesting frames. Frames are
+      # objects of their own: they outlive the session and the manager that
+      # made them, and nothing destroys an object the client owns. A frame
+      # gets exactly one of ready or failed once it is captured, or when
+      # it is created for a source that can't be captured (toplevel-export,
+      # screencopy), and no event after it. A frame the client destroys gets
+      # nothing more: a copy still being written into its buffer finishes and
+      # reports nothing. ext-image-copy-capture cursor sessions report on the
+      # source's current monitor and leave when the source is gone; their
+      # capture session ends, saying so, when the source or the wl_pointer
+      # goes away or its object is destroyed, whether or not the client still
+      # has the cursor session object, and holds at most one frame until its
+      # result. Cursor frames wait like window frames while there is no monitor
+      # to render on. Their constraints come from the compositor-drawn cursor
+      # image by the same rule; without one (hidden, or drawn by the client)
+      # the cursor is absent: constraints stay and frames copy transparent;
+      # before the first image none are announced and the session waits. A
+      # copy that consumed a window's current content is remembered until that
+      # content changes, its session ends or the release (from the event loop)
+      # runs. On shutdown clients are destroyed first, so everything ends as
+      # on disconnect, and work scheduled for later finds its objects gone.
+      # wlr-screencopy copy without damage copies on the monitor's next frame;
+      # a region is clipped to the output, and an empty one fails.
       package =
         (pkgs.hyprland.override {
           aquamarine = pkgs.aquamarine.overrideAttrs (old: {
@@ -310,6 +372,7 @@ in
               ./patches/hyprland-tablet-pad-focus.patch
               ./patches/hyprland-rgb-range.patch
               ./patches/hyprland-window-composited.patch
+              ./patches/hyprland-hidden-window-capture.patch
             ];
           });
     };

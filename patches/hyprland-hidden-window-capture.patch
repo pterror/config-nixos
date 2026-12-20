@@ -1,0 +1,2820 @@
+diff --git a/src/desktop/view/Popup.cpp b/src/desktop/view/Popup.cpp
+index f41f5eb..e98803b 100644
+--- a/src/desktop/view/Popup.cpp
++++ b/src/desktop/view/Popup.cpp
+@@ -13,6 +13,7 @@
+ #include "../../managers/input/InputManager.hpp"
+ #include "../../managers/eventLoop/EventLoopManager.hpp"
+ #include "../../render/Renderer.hpp"
++#include "../../managers/screenshare/ScreenshareManager.hpp"
+ #include "../../render/scene/SceneSelection.hpp"
+ #include "../../render/OpenGL.hpp"
+ #include "../../output/Monitor.hpp"
+@@ -185,7 +186,14 @@ void CPopup::onDestroy() {
+     m_listeners.commit.reset();
+     m_listeners.newPopup.reset();
+ 
++    // fullyDestroy() drops the parent's reference, which may be the last one: resolve the owner first
++    const auto OWNER = m_windowOwner.lock();
+     fullyDestroy();
++    Screenshare::windowContentChanged(OWNER);
++}
++
++void CPopup::notifyOwnerContentChanged() {
++    Screenshare::windowContentChanged(m_windowOwner.lock());
+ }
+ 
+ void CPopup::fullyDestroy() {
+@@ -232,6 +240,8 @@ void CPopup::onMap() {
+     *m_alpha.get(POPUP_ALPHA_FADE) = 1.F;
+ 
+     LOG(Log::DEBUG, "popup {:x}: mapped", rc<uintptr_t>(this));
++
++    notifyOwnerContentChanged();
+ }
+ 
+ void CPopup::onUnmap() {
+@@ -281,6 +291,8 @@ void CPopup::onUnmap() {
+ 
+     resetSubsurfaceHead();
+ 
++    notifyOwnerContentChanged();
++
+     if (!m_layerOwner.expired() && m_layerOwner->m_layer < ZWLR_LAYER_SHELL_V1_LAYER_TOP) {
+         if (m_layerOwner->m_monitor)
+             m_layerOwner->m_monitor->m_blurFBDirty = true;
+@@ -316,6 +328,8 @@ void CPopup::onCommit(bool ignoreSiblings) {
+         return;
+     }
+ 
++    notifyOwnerContentChanged();
++
+     if (!m_windowOwner.expired() && (!m_windowOwner->mapped() || !m_windowOwner->m_workspace->visible())) {
+         const auto PREV_SIZE = m_lastSize;
+         m_lastSize           = m_backend->surfaceSize();
+diff --git a/src/desktop/view/Popup.hpp b/src/desktop/view/Popup.hpp
+index 7a0645b..e9283dd 100644
+--- a/src/desktop/view/Popup.hpp
++++ b/src/desktop/view/Popup.hpp
+@@ -87,6 +87,9 @@ namespace Desktop::View {
+       private:
+         CPopup();
+ 
++        // what the owning window renders changed (this popup committed, mapped, unmapped or went away)
++        void notifyOwnerContentChanged();
++
+         // T1 owners, each popup has to have one of these
+         PHLWINDOWREF m_windowOwner;
+         PHLLSREF     m_layerOwner;
+diff --git a/src/desktop/view/Subsurface.cpp b/src/desktop/view/Subsurface.cpp
+index fa9789a..8d9d89c 100644
+--- a/src/desktop/view/Subsurface.cpp
++++ b/src/desktop/view/Subsurface.cpp
+@@ -5,6 +5,7 @@
+ #include "../../protocols/core/Compositor.hpp"
+ #include "../../protocols/core/Subcompositor.hpp"
+ #include "../../render/Renderer.hpp"
++#include "../../managers/screenshare/ScreenshareManager.hpp"
+ #include "../../managers/input/InputManager.hpp"
+ #include "../../output/Monitor.hpp"
+ 
+@@ -212,6 +213,8 @@ void CSubsurface::recheckDamageForSubsurfaces(int depth) {
+ }
+ 
+ void CSubsurface::onCommit() {
++    notifyOwnerContentChanged();
++
+     // no damaging if it's not visible
+     if (!m_windowParent.expired() && (!m_windowParent->mapped() || !m_windowParent->m_workspace->visible())) {
+         m_lastSize = m_wlSurface->resource()->m_current.size;
+@@ -250,8 +253,17 @@ void CSubsurface::onDestroy() {
+     if (!m_subsurface)
+         return; // dummy node, nothing to do, it's the parent dying
+ 
++    // the parent's list holds the only strong reference: resolve the owner before this goes away
++    const auto OWNER = windowOwner();
++
+     // kill ourselves
+     std::erase_if(m_parent->m_children, [this](const auto& other) { return other.get() == this; });
++
++    Screenshare::windowContentChanged(OWNER);
++}
++
++void CSubsurface::notifyOwnerContentChanged() {
++    Screenshare::windowContentChanged(windowOwner());
+ }
+ 
+ void CSubsurface::onNewSubsurface(SP<CWLSubsurfaceResource> pSubsurface) {
+@@ -285,6 +297,8 @@ void CSubsurface::onMap() {
+         m_windowParent->updateSurfaceScaleTransformDetails();
+     else if (!m_layerSurfaceParent.expired())
+         m_layerSurfaceParent->updateSurfaceScaleTransformDetails();
++
++    notifyOwnerContentChanged();
+ }
+ 
+ void CSubsurface::onUnmap() {
+@@ -297,6 +311,8 @@ void CSubsurface::onUnmap() {
+ 
+     g_pInputManager->simulateMouseMovement();
+ 
++    notifyOwnerContentChanged();
++
+     // TODO: should this remove children? Currently it won't, only on .destroy
+ }
+ 
+diff --git a/src/desktop/view/Subsurface.hpp b/src/desktop/view/Subsurface.hpp
+index 9d12091..9118aab 100644
+--- a/src/desktop/view/Subsurface.hpp
++++ b/src/desktop/view/Subsurface.hpp
+@@ -61,6 +61,9 @@ namespace Desktop::View {
+       private:
+         CSubsurface();
+ 
++        // what the owning window renders changed (this subsurface committed, mapped, unmapped or went away)
++        void notifyOwnerContentChanged();
++
+         struct {
+             CHyprSignalListener destroySubsurface;
+             CHyprSignalListener commitSubsurface;
+diff --git a/src/desktop/view/WLSurface.cpp b/src/desktop/view/WLSurface.cpp
+index f9d51ca..15f0121 100644
+--- a/src/desktop/view/WLSurface.cpp
++++ b/src/desktop/view/WLSurface.cpp
+@@ -56,7 +56,7 @@ bool CWLSurface::small() const {
+     return REPORTED_SIZE.x > m_resource->m_current.size.x + 1 || REPORTED_SIZE.y > m_resource->m_current.size.y + 1;
+ }
+ 
+-Vector2D CWLSurface::correctSmallVec() const {
++Vector2D CWLSurface::correctSmallVec(const Vector2D& drawnSize) const {
+     if (!m_view || m_view->type() != VIEW_TYPE_WINDOW || !exists() || !small() || !m_fillIgnoreSmall)
+         return {};
+ 
+@@ -64,7 +64,7 @@ Vector2D CWLSurface::correctSmallVec() const {
+     const auto O    = dynamicPointerCast<CWindow>(m_view.lock());
+     const auto REP  = O->backend().reportedSize();
+ 
+-    return Vector2D{(REP.x - SIZE.x) / 2, (REP.y - SIZE.y) / 2}.clamp({}, {INFINITY, INFINITY}) * (O->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) / REP);
++    return Vector2D{(REP.x - SIZE.x) / 2, (REP.y - SIZE.y) / 2}.clamp({}, {INFINITY, INFINITY}) * (drawnSize / REP);
+ }
+ 
+ Vector2D CWLSurface::correctSmallVecBuf() const {
+diff --git a/src/desktop/view/WLSurface.hpp b/src/desktop/view/WLSurface.hpp
+index 9243913..6561e60 100644
+--- a/src/desktop/view/WLSurface.hpp
++++ b/src/desktop/view/WLSurface.hpp
+@@ -34,7 +34,8 @@ namespace Desktop::View {
+         SP<CWLSurfaceResource> resource() const;
+         bool                   exists() const;
+         bool                   small() const;              // means surface is smaller than the requested size
+-        Vector2D               correctSmallVec() const;    // returns a corrective vector for small() surfaces
++        // returns a corrective vector for small() surfaces, for the window drawn at drawnSize (logical)
++        Vector2D               correctSmallVec(const Vector2D& drawnSize) const;
+         Vector2D               correctSmallVecBuf() const; // returns a corrective vector for small() surfaces, in BL coords
+         Vector2D               getViewporterCorrectedSize() const;
+         CRegion                computeDamage(const std::optional<CBox>& box) const; // logical coordinates. May be wrong if the surface is unassigned
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+index 0c96988..cc43dcf 100644
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -56,6 +56,7 @@
+ #include "../../../helpers/Color.hpp"
+ #include "../../../helpers/math/Expression.hpp"
+ #include "../../../render/Renderer.hpp"
++#include "../../../managers/screenshare/ScreenshareManager.hpp"
+ #include "../../../render/scene/SceneSelection.hpp"
+ #include "../../../ipc/s2/S2.hpp"
+ #include "../../../managers/input/InputManager.hpp"
+@@ -590,6 +591,8 @@ void CWindow::onMap() {
+ 
+         m_presentation->updateDecorations();
+ 
++        m_events.move.emit();
++
+         if (m_monitor != m_prevMonitor) {
+             m_prevMonitor = m_monitor;
+             m_events.monitorChanged.emit();
+@@ -1785,7 +1788,12 @@ void CWindow::commitWindow(bool initialCommit) {
+         return;
+     }
+ 
+-    if (!m_isMapped || isHidden())
++    if (!m_isMapped)
++        return;
++
++    Screenshare::windowContentChanged(m_self.lock());
++
++    if (isHidden())
+         return;
+ 
+     if (!m_backend->isX11() && !Fullscreen::controller()->isFullscreen(m_self.lock()) && m_target->floating()) {
+diff --git a/src/desktop/view/window/Window.hpp b/src/desktop/view/window/Window.hpp
+index d0cf6bf..2fc8225 100644
+--- a/src/desktop/view/window/Window.hpp
++++ b/src/desktop/view/window/Window.hpp
+@@ -164,6 +164,7 @@ namespace Desktop::View {
+             CSignalT<> unmap;
+             CSignalT<> hide;
+             CSignalT<> resize;
++            CSignalT<> move; // the window's current (possibly animated) position changed
+             CSignalT<> monitorChanged;
+         } m_events;
+ 
+diff --git a/src/managers/screenshare/CursorshareSession.cpp b/src/managers/screenshare/CursorshareSession.cpp
+index e9b40c3..87dc19b 100644
+--- a/src/managers/screenshare/CursorshareSession.cpp
++++ b/src/managers/screenshare/CursorshareSession.cpp
+@@ -13,19 +13,17 @@ using namespace Screenshare;
+ CCursorshareSession::CCursorshareSession(wl_client* client, WP<CWLPointerResource> pointer) : m_client(client), m_pointer(pointer) {
+     m_listeners.pointerDestroyed = m_pointer->m_events.destroyed.listen([this] { stop(); });
+     m_listeners.cursorChanged    = Pointer::mgr()->m_events.cursorChanged.listen([this] {
+-        calculateConstraints();
+-        m_events.constraintsChanged.emit();
++        if (m_stopped)
++            return;
+ 
+-        if (m_pendingFrame.pending) {
+-            if (copy())
+-                return;
++        // clients get changed constraints first; then the waiting frame fails if its buffer no longer fits, or copies
++        const auto OLD_FORMAT = m_format;
++        const auto OLD_SIZE   = m_bufferSize;
++        calculateConstraints();
++        if (m_format != OLD_FORMAT || m_bufferSize != OLD_SIZE)
++            m_events.constraintsChanged.emit();
+ 
+-            LOG(Log::ERR, "Failed to copy cursor image for cursor share");
+-            if (m_pendingFrame.callback)
+-                m_pendingFrame.callback(RESULT_NOT_COPIED);
+-            m_pendingFrame.pending = false;
+-            return;
+-        }
++        copyPending();
+     });
+ 
+     calculateConstraints();
+@@ -39,14 +37,30 @@ void CCursorshareSession::stop() {
+     if (m_stopped)
+         return;
+     m_stopped = true;
++    finishFrame(RESULT_STOPPED);
+     m_events.stopped.emit();
+ }
+ 
++void CCursorshareSession::cancelFrame() {
++    m_pendingFrame = {};
++}
++
++void CCursorshareSession::finishFrame(eScreenshareResult result) {
++    if (!m_pendingFrame.pending)
++        return;
++
++    const auto CALLBACK = std::move(m_pendingFrame.callback);
++    cancelFrame();
++    if (CALLBACK)
++        CALLBACK(result);
++}
++
++// Constraints come from the compositor-drawn cursor image. Without one (the cursor is hidden or drawn by a client) the
++// cursor is absent: the last constraints stay and copies are transparent; before the first image there are none.
+ void CCursorshareSession::calculateConstraints() {
+     const auto& cursorImage = Pointer::mgr()->currentCursorImage();
+-    m_constraintsChanged    = true;
++    m_imageChanged          = true;
+ 
+-    // cursor is hidden, keep the previous constraints and render 0 alpha
+     if (!cursorImage.pBuffer)
+         return;
+ 
+@@ -63,10 +77,56 @@ void CCursorshareSession::calculateConstraints() {
+ }
+ 
+ // TODO: allow render to buffer without monitor and remove monitor param
+-eScreenshareError CCursorshareSession::share(PHLMONITOR monitor, SP<IHLBuffer> buffer, FSourceBoxCallback sourceBoxCallback, FScreenshareCallback callback) {
+-    if (m_stopped || m_pointer.expired() || m_bufferSize == Vector2D(0, 0))
++eScreenshareError CCursorshareSession::share(FSourceMonitorCallback monitorCallback, SP<IHLBuffer> buffer, FSourceBoxCallback sourceBoxCallback, FScreenshareCallback callback) {
++    if (m_stopped || m_pointer.expired())
+         return ERROR_STOPPED;
+ 
++    if (const auto ERROR = checkBuffer(buffer); ERROR != ERROR_NONE)
++        return ERROR;
++
++    m_pendingFrame.pending           = true;
++    m_pendingFrame.monitorCallback   = monitorCallback;
++    m_pendingFrame.buffer            = buffer;
++    m_pendingFrame.sourceBoxCallback = sourceBoxCallback;
++    m_pendingFrame.callback          = callback;
++    m_pendingFrame.serial            = ++m_frameSerial;
++
++    // nothing changed, then delay copy until the cursor changes
++    if (m_imageChanged)
++        copyPending();
++
++    return ERROR_NONE;
++}
++
++void CCursorshareSession::retryFrame() {
++    if (!m_stopped && m_imageChanged)
++        copyPending();
++}
++
++// The waiting frame fails if its buffer no longer fits the constraints, keeps waiting while there is no monitor to
++// render on, and otherwise copies.
++void CCursorshareSession::copyPending() {
++    if (!m_pendingFrame.pending || m_pendingFrame.inFlight)
++        return;
++
++    if (checkBuffer(m_pendingFrame.buffer) != ERROR_NONE) {
++        finishFrame(RESULT_BUFFER_CONSTRAINTS);
++        return;
++    }
++
++    const auto PMONITOR = m_pendingFrame.monitorCallback ? m_pendingFrame.monitorCallback() : nullptr;
++    if (!PMONITOR || !PMONITOR->m_enabled)
++        return;
++
++    if (copy(PMONITOR))
++        return;
++
++    LOG(Log::ERR, "Failed to copy cursor image for cursor share");
++    finishFrame(RESULT_NOT_COPIED);
++}
++
++// whether a buffer fits the current constraints; there are none before the cursor's first compositor-drawn image
++eScreenshareError CCursorshareSession::checkBuffer(SP<IHLBuffer> buffer) const {
+     if UNLIKELY (!buffer || !buffer->m_resource || !buffer->m_resource->good()) {
+         LOG(Log::ERR, "Client requested sharing to an invalid buffer");
+         return ERROR_NO_BUFFER;
+@@ -92,23 +152,6 @@ eScreenshareError CCursorshareSession::share(PHLMONITOR monitor, SP<IHLBuffer> b
+         return ERROR_BUFFER_FORMAT;
+     }
+ 
+-    m_pendingFrame.pending           = true;
+-    m_pendingFrame.monitor           = monitor;
+-    m_pendingFrame.buffer            = buffer;
+-    m_pendingFrame.sourceBoxCallback = sourceBoxCallback;
+-    m_pendingFrame.callback          = callback;
+-
+-    // nothing changed, then delay copy until contraints changed
+-    if (!m_constraintsChanged)
+-        return ERROR_NONE;
+-
+-    if (!copy()) {
+-        LOG(Log::ERR, "Failed to copy cursor image for cursor share");
+-        callback(RESULT_NOT_COPIED);
+-        m_pendingFrame.pending = false;
+-        return ERROR_UNKNOWN;
+-    }
+-
+     return ERROR_NONE;
+ }
+ 
+@@ -141,11 +184,11 @@ void CCursorshareSession::render(Render::CRenderContext& ctx) {
+     ctx.m_data.blockScreenShader = true;
+ }
+ 
+-bool CCursorshareSession::copy() {
++bool CCursorshareSession::copy(PHLMONITOR monitor) {
+     if (g_pHyprRenderer->context().active())
+         return false;
+ 
+-    if (!m_pendingFrame.callback || !m_pendingFrame.monitor || !m_pendingFrame.monitor->m_enabled || !m_pendingFrame.callback || !m_pendingFrame.sourceBoxCallback)
++    if (!m_pendingFrame.callback || !m_pendingFrame.sourceBoxCallback)
+         return false;
+ 
+     // FIXME: this doesn't really make sense but just to be safe
+@@ -155,13 +198,14 @@ bool CCursorshareSession::copy() {
+         return false;
+ 
+     CRegion fakeDamage = {0, 0, INT16_MAX, INT16_MAX};
++    bool    inFlight   = false;
+     if (auto attrs = m_pendingFrame.buffer->dmabuf(); attrs.success) {
+         if (attrs.format != m_format) {
+             LOG(Log::ERR, "Can't copy: invalid format");
+             return false;
+         }
+ 
+-        if (!g_pHyprRenderer->beginRenderToBuffer(m_pendingFrame.monitor, fakeDamage, m_pendingFrame.buffer, true)) {
++        if (!g_pHyprRenderer->beginRenderToBuffer(monitor, fakeDamage, m_pendingFrame.buffer, true)) {
+             LOG(Log::ERR, "Can't copy: failed to begin rendering to dmabuf");
+             return false;
+         }
+@@ -173,10 +217,12 @@ bool CCursorshareSession::copy() {
+ 
+         render(g_pHyprRenderer->context());
+ 
+-        finishing = true;
+-        g_pHyprRenderer->endRender([callback = m_pendingFrame.callback]() {
+-            if (callback)
+-                callback(RESULT_COPIED);
++        finishing               = true;
++        inFlight                = true;
++        m_pendingFrame.inFlight = true; // before endRender, which may complete at once
++        g_pHyprRenderer->endRender([self = m_self, serial = m_pendingFrame.serial]() {
++            if (self && self->m_pendingFrame.pending && self->m_pendingFrame.serial == serial)
++                self->finishFrame(RESULT_COPIED);
+         });
+     } else if (auto attrs = m_pendingFrame.buffer->shm(); attrs.success) {
+         const auto PFORMAT = getPixelFormatFromDRM(m_format);
+@@ -189,7 +235,7 @@ bool CCursorshareSession::copy() {
+         auto outFB = g_pHyprRenderer->createFB();
+         outFB->alloc(m_bufferSize.x, m_bufferSize.y, m_format);
+ 
+-        if (!g_pHyprRenderer->beginFullFakeRender(m_pendingFrame.monitor, fakeDamage, outFB)) {
++        if (!g_pHyprRenderer->beginFullFakeRender(monitor, fakeDamage, outFB)) {
+             LOG(Log::ERR, "Can't copy: failed to begin rendering to shm");
+             return false;
+         }
+@@ -226,15 +272,14 @@ bool CCursorshareSession::copy() {
+             LOG(Log::ERR, "Can't copy: failed to read cursor pixels to shm");
+             return false;
+         }
+-
+-        m_pendingFrame.callback(RESULT_COPIED);
+     } else {
+         LOG(Log::ERR, "Can't copy: invalid buffer type");
+         return false;
+     }
+ 
+-    m_pendingFrame.pending = false;
+-    m_constraintsChanged   = false;
++    m_imageChanged = false;
++    if (!inFlight)
++        finishFrame(RESULT_COPIED);
+     return true;
+ }
+ 
+diff --git a/src/managers/screenshare/ScreenshareFrame.cpp b/src/managers/screenshare/ScreenshareFrame.cpp
+index 67e3381..c84c3bf 100644
+--- a/src/managers/screenshare/ScreenshareFrame.cpp
++++ b/src/managers/screenshare/ScreenshareFrame.cpp
+@@ -4,6 +4,7 @@
+ #include "../SeatManager.hpp"
+ #include "../SessionLockManager.hpp"
+ #include "../permissions/DynamicPermissionManager.hpp"
++#include "../eventLoop/EventLoopManager.hpp"
+ #include "../../protocols/ColorManagement.hpp"
+ #include "../../Compositor.hpp"
+ #include "../../render/Renderer.hpp"
+@@ -44,6 +45,10 @@ CScreenshareFrame::~CScreenshareFrame() {
+     }
+ }
+ 
++bool CScreenshareFrame::finished() const {
++    return m_copied || m_failed;
++}
++
+ bool CScreenshareFrame::done() const {
+     if (m_session.expired() || m_session->m_stopped)
+         return true;
+@@ -63,7 +68,7 @@ bool CScreenshareFrame::done() const {
+     if (m_session->m_type == SHARE_WORKSPACE && !m_session->monitor())
+         return true;
+ 
+-    if (m_session->m_type == SHARE_WINDOW && (!m_session->monitor() || !validMapped(m_session->m_window)))
++    if (m_session->m_type == SHARE_WINDOW && !validMapped(m_session->m_window))
+         return true;
+ 
+     if (!m_shared)
+@@ -78,11 +83,12 @@ bool CScreenshareFrame::done() const {
+     return false;
+ }
+ 
+-eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion& clientDamage, FScreenshareCallback callback) {
++eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion& clientDamage, FScreenshareCallback callback, bool waitForChange) {
+     if UNLIKELY (done())
+         return ERROR_STOPPED;
+ 
+-    if UNLIKELY (!m_session->monitor() || !State::monitorState()->contains(m_session->monitor())) {
++    // a window's frame can wait for the window to be on a monitor
++    if UNLIKELY (m_session->m_type != SHARE_WINDOW && (!m_session->monitor() || !State::monitorState()->contains(m_session->monitor()))) {
+         LOG(Log::ERR, "Client requested sharing of a monitor that is gone");
+         m_failed = true;
+         return ERROR_STOPPED;
+@@ -134,8 +140,11 @@ eScreenshareError CScreenshareFrame::share(SP<IHLBuffer> buffer, const CRegion&
+             PMONITOR->addDamage(PMONITOR->resources()->pendingMirrorFBDamage());
+     }
+ 
+-    // schedule a frame so that when a screenshare starts it isn't black until the output is updated
+-    if (m_isFirst || m_session->m_type == SHARE_WORKSPACE) {
++    if (m_session->m_type == SHARE_WINDOW) {
++        if (m_isFirst || !waitForChange || m_session->m_windowContentPending || (m_overlayCursor && m_session->m_cursorChanged))
++            scheduleCopy();
++    } else if (m_isFirst || !waitForChange || m_session->m_type == SHARE_WORKSPACE) {
++        // schedule a frame so the copy doesn't wait for the output to change on its own
+         const auto PMONITOR = m_session->monitor();
+         if (PMONITOR)
+             PMONITOR->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+@@ -160,6 +169,19 @@ void CScreenshareFrame::copy() {
+     if (g_pHyprRenderer->context().active() || done() || m_copyInFlight)
+         return;
+ 
++    // rendering needs a monitor: a window without one is copied once it is on one again
++    m_waitingForMonitor = !m_session->monitor();
++    if (m_waitingForMonitor)
++        return;
++
++    // the window may have changed size since the last constraints update: the buffer and what is drawn into it must agree,
++    // so a frame whose buffer no longer fits fails here (buffer_constraints) after the new constraints are announced
++    if (m_session->m_type == SHARE_WINDOW) {
++        m_session->onConstraintsChanged();
++        if (done())
++            return;
++    }
++
+     // tell client to send presented timestamp
+     // TODO: is this right? this is right after we commit to aq, not when page flip happens..
+     m_callback(RESULT_TIMESTAMP);
+@@ -173,6 +195,13 @@ void CScreenshareFrame::copy() {
+         if (m_session->m_type != SHARE_WORKSPACE && (!m_session->m_tempFB || !m_session->m_tempFB->isAllocated()))
+             storeTempFB();
+ 
++        // retry when the user answers: nothing else may trigger a copy, e.g. for a window no monitor composes that doesn't commit
++        if (const auto PROMISE = g_pDynamicPermissionManager->promiseFor(m_session->m_client, PERMISSION_TYPE_SCREENCOPY))
++            PROMISE->then([](SP<CPromiseResult<eDynamicPermissionAllowMode>>) {
++                if (Screenshare::mgr())
++                    Screenshare::mgr()->retryPendingFrames();
++            });
++
+         // don't copy a frame while allow is pending because screenshot tools will only take the first frame we give, which is empty
+         return;
+     }
+@@ -189,6 +218,14 @@ void CScreenshareFrame::copy() {
+         m_failed = !copyDmabuf();
+ 
+     if (!m_failed) {
++        m_session->m_windowContentPending = false;
++        if (m_overlayCursor)
++            m_session->m_cursorChanged = false;
++        m_session->m_cursorInLastCopy = m_overlayCursor && m_session->cursorOverWindow();
++
++        if (m_session->m_type == SHARE_WINDOW)
++            Screenshare::mgr()->onWindowFrameConsumed(m_session);
++
+         // screensharing has started again
+         m_session->screenshareEvents(true);
+         m_session->m_shareStopTimer->updateTimeout(std::chrono::milliseconds(500)); // check in half second
+@@ -196,6 +233,20 @@ void CScreenshareFrame::copy() {
+         m_callback(RESULT_NOT_COPIED);
+ }
+ 
++void CScreenshareFrame::scheduleCopy() {
++    if (m_copyScheduled || !g_pEventLoopManager)
++        return;
++
++    m_copyScheduled = true;
++    g_pEventLoopManager->doLater([self = m_self]() {
++        if (!self || self.expired())
++            return;
++
++        self->m_copyScheduled = false;
++        self->copy();
++    });
++}
++
+ void CScreenshareFrame::renderMonitor(Render::CRenderContext& ctx) {
+     if ((m_session->m_type != SHARE_MONITOR && m_session->m_type != SHARE_REGION) || done())
+         return;
+@@ -350,27 +401,18 @@ void CScreenshareFrame::renderWindow(Render::CRenderContext& ctx) {
+     ctx.m_data.transformDamage = false;
+     g_pHyprRenderer->setViewport(0, 0, m_bufferSize.x, m_bufferSize.y);
+ 
+-    ctx.m_blockSurfaceFeedback = g_pHyprRenderer->shouldRenderWindow(PWINDOW); // block the feedback to avoid spamming the surface if it's visible
+-    g_pHyprRenderer->renderWindow(ctx, PWINDOW, PMONITOR, PWINDOW->presentation().renderPresentation(nullptr), NOW, false, Render::RENDER_PASS_ALL, true, true);
+-    ctx.m_blockSurfaceFeedback = false;
++    // A capture is not a presentation; copy() reports the frame as consumed when no monitor composes the window.
++    // Feedback is sent when the pass is drawn in endRender, so this must stay set until then (the context resets it).
++    ctx.m_blockSurfaceFeedback = true;
++    // drawn at exactly this frame's buffer size, whatever the window's size is right now
++    auto presentation = PWINDOW->presentation().renderPresentation(nullptr);
++    presentation.size = m_bufferSize / PMONITOR->m_scale;
++    g_pHyprRenderer->renderWindow(ctx, PWINDOW, PMONITOR, presentation, NOW, false, Render::RENDER_PASS_ALL, true, true);
+ 
+     if (!m_overlayCursor)
+         return;
+ 
+-    auto pointerSurfaceResource = g_pSeatManager->m_state.pointerFocus.lock();
+-
+-    if (!pointerSurfaceResource)
+-        return;
+-
+-    auto pointerSurface = Desktop::View::CWLSurface::fromResource(pointerSurfaceResource);
+-    if (!pointerSurface)
+-        return;
+-
+-    auto box = pointerSurface->getSurfaceBoxGlobal();
+-    if (!box.has_value() || box->intersection(m_session->m_window->getFullWindowBoundingBox()).empty())
+-        return;
+-
+-    if (Desktop::focusState()->window() != m_session->m_window)
++    if (!m_session->cursorOverWindow())
+         return;
+ 
+     CRegion fakeDamage = {0, 0, INT16_MAX, INT16_MAX};
+@@ -491,12 +533,12 @@ bool CScreenshareFrame::copyDmabuf() {
+ 
+         self->m_copyInFlight = false;
+ 
+-        if (self->m_copied)
++        if (self->finished())
+             return;
+ 
+         LOG(Log::TRACE, "Copied frame via dma");
+-        self->m_callback(RESULT_COPIED);
+         self->m_copied = true;
++        self->m_callback(RESULT_COPIED);
+     });
+ 
+     return true;
+@@ -551,10 +593,10 @@ bool CScreenshareFrame::copyShm() {
+         return false;
+     }
+ 
+-    if (!m_copied) {
++    if (!finished()) {
+         LOG(Log::TRACE, "Copied frame via shm");
+-        m_callback(RESULT_COPIED);
+         m_copied = true;
++        m_callback(RESULT_COPIED);
+     }
+ 
+     return true;
+@@ -594,6 +636,14 @@ void CScreenshareFrame::storeTempFB() {
+     g_pHyprRenderer->endRender();
+ }
+ 
++bool CScreenshareFrame::bufferFitsConstraints() const {
++    if (!m_buffer || m_buffer->size != m_session->bufferSize())
++        return false;
++
++    const auto FORMAT = m_buffer->dmabuf().success ? m_buffer->dmabuf().format : m_buffer->shm().format;
++    return std::ranges::contains(m_session->allowedFormats(), FORMAT);
++}
++
+ Vector2D CScreenshareFrame::bufferSize() const {
+     return m_bufferSize;
+ }
+diff --git a/src/managers/screenshare/ScreenshareManager.cpp b/src/managers/screenshare/ScreenshareManager.cpp
+index dc74b89..17c10ac 100644
+--- a/src/managers/screenshare/ScreenshareManager.cpp
++++ b/src/managers/screenshare/ScreenshareManager.cpp
+@@ -1,22 +1,71 @@
+ #include "ScreenshareManager.hpp"
+ #include "../../render/Renderer.hpp"
++#include "../../pointer/PointerManager.hpp"
+ #include "../../Compositor.hpp"
+ #include "../../desktop/view/window/Window.hpp"
+ #include "../../protocols/core/Seat.hpp"
+ #include "../../state/MonitorState.hpp"
++#include "../../event/EventBus.hpp"
++#include "../../output/Monitor.hpp"
+ #include "WorkspaceCaptureSource.hpp"
+ #include "../permissions/DynamicPermissionManager.hpp"
++#include "../eventLoop/EventLoopManager.hpp"
+ #include "hyprland-workspace-image-capture-source-v1.hpp"
+ 
+ using namespace Screenshare;
+ 
++void Screenshare::windowContentChanged(const PHLWINDOW& window) {
++    if (window && window->mapped() && mgr())
++        mgr()->onWindowContentChanged(window);
++}
++
++bool Screenshare::outputLive(const PHLMONITOR& monitor) {
++    return monitor && monitor->m_enabled && State::monitorState() && State::monitorState()->contains(monitor);
++}
++
+ CScreenshareManager::CScreenshareManager() {
+-    ;
++    // A monitor that stops composing presents nothing more, so content waiting on its presentation is re-checked
++    // when that happens; a monitor that keeps composing without the window re-checks on its next output commit.
++    for (const auto& monitor : State::monitorState()->monitors())
++        watchMonitorDPMS(monitor);
++    m_listeners.monitorAdded   = Event::bus()->m_events.monitor.added.listen([this](PHLMONITOR monitor) { watchMonitorDPMS(monitor); });
++    m_listeners.monitorRemoved = Event::bus()->m_events.monitor.removed.listen([this](PHLMONITOR) { onMonitorCompositingChanged(); });
++    // the overlaid cursor is drawn only into the focused window's capture
++    m_listeners.windowFocused = Event::bus()->m_events.window.active.listen([this](PHLWINDOW, Desktop::eFocusReason) { onCursorOverlayChanged(); });
++
++    if (!Pointer::mgr())
++        return;
++
++    m_listeners.cursorMoved   = Pointer::mgr()->m_events.cursorMoved.listen([this] { onCursorOverlayChanged(); });
++    m_listeners.cursorChanged = Pointer::mgr()->m_events.cursorChanged.listen([this] { onCursorOverlayChanged(); });
++}
++
++// once per monitor object: monitor.added fires again when the same monitor reconnects
++void CScreenshareManager::watchMonitorDPMS(PHLMONITOR monitor) {
++    std::erase_if(m_dpmsListeners, [](const auto& watched) { return watched.first.expired(); });
++    if (std::ranges::any_of(m_dpmsListeners, [&](const auto& watched) { return watched.first == monitor; }))
++        return;
++
++    m_dpmsListeners.emplace_back(monitor, monitor->m_events.dpmsChanged.listen([this] { onMonitorCompositingChanged(); }));
++}
++
++void CScreenshareManager::onMonitorCompositingChanged() {
++    checkConsumedRelease();
++}
++
++void CScreenshareManager::onCursorOverlayChanged() {
++    for (const auto& session : m_sessions) {
++        if (session)
++            session->onCursorOverlayChanged();
++    }
+ }
+ 
+ void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared) {
+     std::erase_if(m_sessions, [&](const WP<CScreenshareSession>& session) { return session.expired(); });
+ 
++    // a window whose consumed content waits on monitor presentation may have stopped being drawn
++    checkConsumedRelease();
++
+     // if no pending frames, and no sessions are sharing, then unblock ds
+     if (m_pendingFrames.empty()) {
+         for (const auto& session : m_sessions) {
+@@ -34,27 +83,132 @@ void CScreenshareManager::onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared
+         if (frame->m_session->monitor() != monitor)
+             return;
+ 
+-        if (!copyFBPrepared && frame->m_session->m_type != SHARE_WORKSPACE)
++        // window frames come from the window's own content changes (onWindowContentChanged), not from what a monitor composed
++        if (frame->m_session->m_type == SHARE_WINDOW)
+             return;
+ 
+-        if (frame->m_session->m_type == SHARE_WINDOW) {
+-            CBox geometry = frame->m_session->m_window->geometricBox(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+-            if (geometry.intersection({monitor->m_position, monitor->m_size}).empty())
+-                return;
+-        }
++        if (!copyFBPrepared && frame->m_session->m_type != SHARE_WORKSPACE)
++            return;
+ 
+         frame->copy();
+     });
++}
+ 
+-    std::erase_if(m_pendingFrames, [&](const WP<CScreenshareFrame>& frame) { return frame.expired() || frame->done(); });
++void CScreenshareManager::addPendingFrame(WP<CScreenshareFrame> frame) {
++    // a frame stays listed until it has its result, so a session that stops reaches every frame still owed one
++    std::erase_if(m_pendingFrames, [](const WP<CScreenshareFrame>& f) { return f.expired() || f->finished(); });
++    m_pendingFrames.emplace_back(std::move(frame));
+ }
+ 
+-UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMONITOR monitor) {
+-    if UNLIKELY (!monitor || !State::monitorState()->contains(monitor)) {
+-        LOG(Log::ERR, "Client requested sharing of a monitor that is gone");
++// Releasing a frame applies the client's queued commits, so it runs from the event loop: never inside a copy, where it
++// would re-enter commit handling during output commit handling or while pending frames are being iterated.
++void CScreenshareManager::onWindowFrameConsumed(WP<CScreenshareSession> session) {
++    std::erase_if(m_consumedFrames, [&](const SConsumedFrame& consumed) { return consumed.session == session; });
++    m_consumedFrames.emplace_back(SConsumedFrame{.session = session, .version = session->m_windowContentVersion});
++    scheduleConsumedRelease();
++}
++
++void CScreenshareManager::scheduleConsumedRelease() {
++    if (m_consumedReleaseScheduled || !g_pEventLoopManager)
++        return;
++
++    m_consumedReleaseScheduled = true;
++    g_pEventLoopManager->doLater([] {
++        if (Screenshare::mgr())
++            Screenshare::mgr()->releaseConsumedWindows();
++    });
++}
++
++PHLWINDOW CScreenshareManager::consumedWindow(const SConsumedFrame& consumed) const {
++    if (!consumed.session || !consumed.session->isActive() || consumed.session->m_windowContentVersion != consumed.version ||
++        consumed.session->m_releasedContentVersion == consumed.version)
+         return nullptr;
++
++    return consumed.session->m_window.lock();
++}
++
++void CScreenshareManager::checkConsumedRelease() {
++    std::erase_if(m_consumedFrames, [this](const SConsumedFrame& consumed) { return !consumedWindow(consumed); });
++    if (std::ranges::any_of(m_consumedFrames, [this](const SConsumedFrame& consumed) { return !g_pHyprRenderer->windowIsComposited(consumedWindow(consumed)); }))
++        scheduleConsumedRelease();
++}
++
++void CScreenshareManager::releaseConsumedWindows() {
++    m_consumedReleaseScheduled = false;
++
++    auto CONSUMED = std::move(m_consumedFrames);
++    m_consumedFrames.clear();
++
++    // Release each window once, and only if what was copied is still its current content: a release acts on the
++    // current content, so releasing after a change would release content nobody consumed; the copied frame's callbacks
++    // go out with the release of whichever later content is consumed. While a monitor composes
++    // the window, its presentations release the window's content; the record stays until the content changes or the
++    // session ends, since the monitor may stop drawing the window (it gets hidden or animates out) before presenting
++    // this content. Releasing content a monitor already presented finds nothing left to release.
++    std::vector<PHLWINDOW> released;
++    for (auto& consumed : CONSUMED) {
++        const auto WINDOW = consumedWindow(consumed);
++        if (!WINDOW)
++            continue;
++
++        if (g_pHyprRenderer->windowIsComposited(WINDOW)) {
++            m_consumedFrames.emplace_back(std::move(consumed));
++            continue;
++        }
++
++        if (std::ranges::contains(released, WINDOW))
++            continue;
++
++        released.emplace_back(WINDOW);
++
++        // content is released once however many copies consume it (several sessions, cursor-only copies)
++        for (const auto& session : m_sessions) {
++            if (session && session->isActive() && session->m_type == SHARE_WINDOW && session->m_window == WINDOW)
++                session->m_releasedContentVersion = session->m_windowContentVersion;
++        }
++
++        g_pHyprRenderer->presentWindowOffscreen(WINDOW);
++    }
++}
++
++// Window frames are rendered from the window's own surfaces, so its commits produce them directly instead of
++// waiting for a monitor to compose the window, which never happens while it's hidden or its monitor is off.
++void CScreenshareManager::onWindowContentChanged(PHLWINDOW window) {
++    for (const auto& session : m_sessions) {
++        if (!session || !session->isActive() || session->m_type != SHARE_WINDOW || session->m_window != window)
++            continue;
++
++        session->m_windowContentPending = true;
++        session->m_windowContentVersion++;
++    }
++
++    for (const auto& frame : m_pendingFrames) {
++        if (frame && frame->m_shared && !frame->done() && frame->m_session->m_type == SHARE_WINDOW && frame->m_session->m_window == window)
++            frame->scheduleCopy();
++    }
++}
++
++void CScreenshareManager::retryPendingFrames() {
++    for (const auto& frame : m_pendingFrames) {
++        if (!frame || !frame->m_shared || frame->done())
++            continue;
++
++        if (frame->m_session->m_type == SHARE_WINDOW) {
++            frame->scheduleCopy();
++            continue;
++        }
++
++        const auto PMONITOR = frame->m_session->monitor();
++        if (!PMONITOR)
++            continue;
++
++        PMONITOR->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
++        g_pHyprRenderer->damageMonitor(PMONITOR);
+     }
++}
+ 
++// A session for a source that can't be captured is created stopped (see CScreenshareSession::init).
++UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMONITOR monitor) {
+     UP<CScreenshareSession> session = UP<CScreenshareSession>(new CScreenshareSession(monitor, client));
+ 
+     session->m_self = session;
+@@ -64,11 +218,6 @@ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMO
+ }
+ 
+ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMONITOR monitor, CBox captureRegion) {
+-    if UNLIKELY (!monitor || !State::monitorState()->contains(monitor)) {
+-        LOG(Log::ERR, "Client requested sharing of a monitor that is gone");
+-        return nullptr;
+-    }
+-
+     UP<CScreenshareSession> session = UP<CScreenshareSession>(new CScreenshareSession(monitor, captureRegion, client));
+ 
+     session->m_self = session;
+@@ -78,11 +227,6 @@ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLMO
+ }
+ 
+ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, PHLWINDOW window) {
+-    if UNLIKELY (!window || !window->mapped()) {
+-        LOG(Log::ERR, "Client requested sharing of window that is gone or not shareable!");
+-        return nullptr;
+-    }
+-
+     UP<CScreenshareSession> session = UP<CScreenshareSession>(new CScreenshareSession(window, client));
+ 
+     session->m_self = session;
+@@ -106,10 +250,12 @@ UP<CScreenshareSession> CScreenshareManager::newSession(wl_client* client, SP<CW
+ }
+ 
+ UP<CCursorshareSession> CScreenshareManager::newCursorSession(wl_client* client, WP<CWLPointerResource> pointer) {
++    if (!pointer)
++        return nullptr;
++
+     UP<CCursorshareSession> session = UP<CCursorshareSession>(new CCursorshareSession(client, pointer));
+ 
+     session->m_self = session;
+-    m_cursorSessions.emplace_back(session);
+ 
+     return session;
+ }
+@@ -137,7 +283,7 @@ WP<CScreenshareSession> CScreenshareManager::getManagedSession(eScreenshareType
+         return {};
+ 
+     auto it = std::ranges::find_if(m_managedSessions, [&](const auto& session) {
+-        if (session->m_session->m_client != client || session->m_session->m_type != type)
++        if (!session->m_session->isActive() || session->m_session->m_client != client || session->m_session->m_type != type)
+             return false;
+ 
+         switch (type) {
+@@ -172,12 +318,15 @@ WP<CScreenshareSession> CScreenshareManager::getManagedSession(eScreenshareType
+         it = m_managedSessions.emplace(m_managedSessions.end(), makeUnique<SManagedSession>(std::move(session)));
+ 
+         auto& managed            = *it;
++        // stop() is called from inside the session's own methods, so the session outlives the call
+         managed->stoppedListener = managed->m_session->m_events.stopped.listen([managed = WP<SManagedSession>(managed)]() {
+-            if (!managed)
++            if (!g_pEventLoopManager)
+                 return;
+ 
+-            const auto& session = managed->m_session;
+-            std::erase_if(Screenshare::mgr()->m_managedSessions, [&session](const auto& s) { return s && s->m_session.get() == session.get(); });
++            g_pEventLoopManager->doLater([managed] {
++                if (managed && Screenshare::mgr())
++                    std::erase_if(Screenshare::mgr()->m_managedSessions, [&managed](const auto& s) { return s.get() == managed.get(); });
++            });
+         });
+     }
+ 
+@@ -198,8 +347,9 @@ bool CScreenshareManager::isOutputDSBlocked(PHLMONITOR monitor) {
+         }))
+         return true;
+ 
++    // window captures render the window's surfaces themselves and never read what the monitor composed
+     return std::ranges::any_of(m_sessions, [monitor](const auto& s) {
+-        if (!s)
++        if (!s || s->m_type == SHARE_WINDOW)
+             return false;
+         return s->isActive() && !s->isStale() && s->monitor() == monitor;
+     });
+@@ -236,9 +386,6 @@ CScreenshareManager::SOutputCopyFBState CScreenshareManager::outputCopyFBState(P
+         } else if (frame->m_session->m_type == SHARE_REGION) {
+             state.pendingFrames++;
+             state.pendingRegionFrames++;
+-        } else if (frame->m_session->m_type == SHARE_WINDOW) {
+-            state.pendingFrames++;
+-            state.pendingWindowFrames++;
+         }
+     }
+ 
+@@ -278,6 +425,21 @@ bool CScreenshareManager::needsWorkspaceCaptureSnapshot(PHLWINDOW window) const
+     return std::ranges::any_of(m_pendingFrames, [&](const auto& frame) { return frame && frame->m_shared && !frame->done() && includesWindow(frame->m_session); });
+ }
+ 
++void CScreenshareManager::SManagedSession::onClientDestroyed(wl_listener* listener, void* data) {
++    decltype(CScreenshareManager::SManagedSession::m_clientDestroyed)* wrapper = wl_container_of(listener, wrapper, listener);
++    wl_list_remove(&wrapper->listener.link);
++    wl_list_init(&wrapper->listener.link);
++    wrapper->self->m_session->stop();
++}
++
+ CScreenshareManager::SManagedSession::SManagedSession(UP<CScreenshareSession>&& session) : m_session(std::move(session)) {
+-    ;
++    m_clientDestroyed.self = this;
++    wl_list_init(&m_clientDestroyed.listener.link);
++    m_clientDestroyed.listener.notify = onClientDestroyed;
++    if (m_session->m_client)
++        wl_client_add_destroy_listener(m_session->m_client, &m_clientDestroyed.listener);
++}
++
++CScreenshareManager::SManagedSession::~SManagedSession() {
++    wl_list_remove(&m_clientDestroyed.listener.link);
+ }
+diff --git a/src/managers/screenshare/ScreenshareManager.hpp b/src/managers/screenshare/ScreenshareManager.hpp
+index fa1eabd..dd3c8ae 100644
+--- a/src/managers/screenshare/ScreenshareManager.hpp
++++ b/src/managers/screenshare/ScreenshareManager.hpp
+@@ -40,11 +40,18 @@ namespace Screenshare {
+         RESULT_COPIED,
+         RESULT_NOT_COPIED,
+         RESULT_TIMESTAMP,
++        RESULT_BUFFER_CONSTRAINTS, // not copied: the buffer no longer fits the session's constraints
++        RESULT_STOPPED,            // not copied: the session stopped
+     };
+ 
+     using FScreenshareCallback = std::function<void(eScreenshareResult result)>;
+     using FSourceBoxCallback   = std::function<CBox(void)>;
++    using FSourceMonitorCallback = std::function<PHLMONITOR(void)>; // the monitor to render on, looked up when copying
+ 
++    // Starts only for a live source (a mapped window on a monitor, a live output) and otherwise is created stopped. Stops
++    // once: when its source goes away, its owner destroys it, or its client disconnects (managed sessions). Stopping fails
++    // each of its shared frames that has no result yet, a copy in flight included, then emits stopped; a stopped session
++    // never copies.
+     class CScreenshareSession {
+       public:
+         CScreenshareSession(const CScreenshareSession&) = delete;
+@@ -94,17 +101,33 @@ namespace Screenshare {
+         bool                        m_sharing = false;
+         bool                        m_stale   = false;
+ 
++        // SHARE_WINDOW: the window's content changed since the last copy
++        bool m_windowContentPending = false;
++        // SHARE_WINDOW: counts content changes, identifying which content a copy consumed
++        uint64_t m_windowContentVersion = 0;
++        // SHARE_WINDOW: the m_windowContentVersion value whose content was last released to the client as consumed
++        uint64_t m_releasedContentVersion = UINT64_MAX;
++        // SHARE_WINDOW: the cursor changed where a capture overlaying it would show it, since the last such copy
++        bool m_cursorChanged = false;
++        bool m_cursorInLastCopy = false;
++        // SHARE_WINDOW: the cursor is drawn into the window's capture when overlaid (the window is focused and under it)
++        bool cursorOverWindow() const;
++        // something the overlaid cursor depends on changed: new content if the cursor shows or showed in this capture
++        void onCursorOverlayChanged();
++
+         struct {
+             CHyprSignalListener monitorDestroyed;
+             CHyprSignalListener monitorModeChanged;
+             CHyprSignalListener windowDestroyed;
+             CHyprSignalListener windowSizeChanged;
++            CHyprSignalListener windowMoved;
+             CHyprSignalListener windowMonitorChanged;
+             CHyprSignalListener workspaceChanged;
+         } m_listeners;
+ 
+         void screenshareEvents(bool started);
+         void calculateConstraints();
++        void onConstraintsChanged();
+         void init();
+ 
+         friend class CScreenshareFrame;
+@@ -117,7 +140,12 @@ namespace Screenshare {
+         CCursorshareSession(CCursorshareSession&&)      = delete;
+         ~CCursorshareSession();
+ 
+-        eScreenshareError share(PHLMONITOR monitor, SP<IHLBuffer> buffer, FSourceBoxCallback sourceBoxCallback, FScreenshareCallback callback);
++        eScreenshareError share(FSourceMonitorCallback monitorCallback, SP<IHLBuffer> buffer, FSourceBoxCallback sourceBoxCallback, FScreenshareCallback callback);
++        // tries the waiting frame again if the cursor changed since the last copy, e.g. once there is a monitor to render on
++        void              retryFrame();
++        // forgets the shared frame without a result, as when its owner is destroyed
++        void              cancelFrame();
++        // the shared frame gets RESULT_STOPPED, a copy in flight included
+         void              stop();
+ 
+         // constraints
+@@ -135,7 +163,8 @@ namespace Screenshare {
+ 
+         WP<CCursorshareSession> m_self;
+         bool                    m_stopped            = false;
+-        bool                    m_constraintsChanged = true;
++        bool                    m_imageChanged       = true; // the cursor image changed since the last copy
++        uint64_t                m_frameSerial        = 0;
+ 
+         wl_client*              m_client = nullptr;
+         WP<CWLPointerResource>  m_pointer;
+@@ -145,9 +174,13 @@ namespace Screenshare {
+         Vector2D  m_hotspot    = Vector2D(0, 0);
+         Vector2D  m_bufferSize = Vector2D(0, 0);
+ 
++        // the shared frame until it gets its result; pending is false exactly when the slot is empty. A dmabuf copy's
++        // completion reports only if its frame (by serial) is still the one shared.
+         struct {
+-            bool                 pending = false;
+-            PHLMONITOR           monitor;
++            bool                 pending  = false;
++            bool                 inFlight = false;
++            uint64_t             serial   = 0;
++            FSourceMonitorCallback monitorCallback;
+             SP<IHLBuffer>        buffer;
+             FSourceBoxCallback   sourceBoxCallback;
+             FScreenshareCallback callback;
+@@ -158,7 +191,11 @@ namespace Screenshare {
+             CHyprSignalListener cursorChanged;
+         } m_listeners;
+ 
+-        bool copy();
++        bool copy(PHLMONITOR monitor);
++        void copyPending();
++        // empties the slot, then reports the frame's one result
++        void finishFrame(eScreenshareResult result);
++        eScreenshareError checkBuffer(SP<IHLBuffer> buffer) const;
+         void render(Render::CRenderContext& ctx);
+         void calculateConstraints();
+ 
+@@ -166,6 +203,9 @@ namespace Screenshare {
+         friend class CScreenshareManager;
+     };
+ 
++    // Owned by one protocol frame and destroyed with it (the owner sends nothing then); a scheduled or in-flight copy then
++    // finds it gone. Once shared it gets exactly one result (finished()), and RESULT_TIMESTAMP only before that; a copy
++    // completing after the frame already failed reports nothing.
+     class CScreenshareFrame {
+       public:
+         CScreenshareFrame(const CScreenshareFrame&) = delete;
+@@ -174,7 +214,10 @@ namespace Screenshare {
+         ~CScreenshareFrame();
+ 
+         bool                done() const;
+-        eScreenshareError   share(SP<IHLBuffer> buffer, const CRegion& damage, FScreenshareCallback callback);
++        // the frame got its one result (copied or failed) and never copies again
++        bool                finished() const;
++        // waitForChange: unless this is the first frame, the copy may wait until the source changes
++        eScreenshareError   share(SP<IHLBuffer> buffer, const CRegion& damage, FScreenshareCallback callback, bool waitForChange = true);
+ 
+         Vector2D            bufferSize() const;
+         wl_output_transform transform() const; // returns the transform applied by compositor on the buffer
+@@ -189,14 +232,18 @@ namespace Screenshare {
+         CRegion                 m_damage; // damage in buffer coords
+         bool                    m_shared = false, m_copied = false, m_failed = false;
+         bool                    m_copyInFlight  = false; // a dmabuf copy is issued and waiting on its fence
++        bool                    m_copyScheduled = false;
++        bool                    m_waitingForMonitor = false; // a copy found no monitor to render on
+         bool                    m_overlayCursor = true;
+         bool                    m_isFirst       = false;
+ 
+         //
+         void copy();
++        void scheduleCopy();
+         bool copyDmabuf();
+         bool copyShm();
+         bool beginCopy(SP<Render::IFramebuffer> framebuffer = nullptr);
++        bool bufferFitsConstraints() const;
+ 
+         void render(Render::CRenderContext& ctx);
+         void renderMonitor(Render::CRenderContext& ctx);
+@@ -222,7 +269,6 @@ namespace Screenshare {
+             uint32_t regionSessions       = 0;
+             uint32_t pendingMonitorFrames = 0;
+             uint32_t pendingRegionFrames  = 0;
+-            uint32_t pendingWindowFrames  = 0;
+ 
+             bool     needsCopyFB() const {
+                 return pendingFrames > 0;
+@@ -242,6 +288,18 @@ namespace Screenshare {
+         UP<CCursorshareSession> newCursorSession(wl_client* client, WP<CWLPointerResource> pointer);
+ 
+         void                    onOutputCommit(PHLMONITOR monitor, bool copyFBPrepared = true);
++        // what the window renders changed: one of its surfaces (itself, a subsurface or a popup) committed, mapped,
++        // unmapped or went away, whether or not anything shows it
++        void                    onWindowContentChanged(PHLWINDOW window);
++        // copy every pending frame that can be copied now, without waiting for its source to change
++        void                    retryPendingFrames();
++        // something the overlaid cursor depends on changed (its position or image, focus, a window's position): new content
++        // for window captures that overlay it where it shows or showed
++        void                    onCursorOverlayChanged();
++        void                    addPendingFrame(WP<CScreenshareFrame> frame);
++        // a copy of this window session rendered the window's current content; if no monitor composes the window and the
++        // content is still current when the release runs, the frame is released to the client as consumed
++        void                    onWindowFrameConsumed(WP<CScreenshareSession> session);
+         bool                    isOutputBeingSSd(PHLMONITOR monitor);
+         bool                    isOutputDSBlocked(PHLMONITOR monitor);
+         bool                    outputNeedsCopyFB(PHLMONITOR monitor);
+@@ -250,14 +308,46 @@ namespace Screenshare {
+ 
+       private:
+         std::vector<WP<CScreenshareSession>> m_sessions;
+-        std::vector<WP<CCursorshareSession>> m_cursorSessions;
+         std::vector<WP<CScreenshareFrame>>   m_pendingFrames;
++        struct SConsumedFrame {
++            WP<CScreenshareSession> session;
++            uint64_t                version = 0; // the session's m_windowContentVersion when copied
++        };
++        std::vector<SConsumedFrame>          m_consumedFrames;
++
++        struct {
++            CHyprSignalListener cursorMoved;
++            CHyprSignalListener cursorChanged;
++            CHyprSignalListener monitorAdded;
++            CHyprSignalListener monitorRemoved;
++            CHyprSignalListener windowFocused;
++        } m_listeners;
++        bool                                 m_consumedReleaseScheduled = false;
++
++        void                                 releaseConsumedWindows();
++        void                                 scheduleConsumedRelease();
++        // drops records with nothing left to release and schedules a release pass if one could release something
++        void                                 checkConsumedRelease();
++        // the record's window while what was copied is still its unreleased current content, else null
++        PHLWINDOW                            consumedWindow(const SConsumedFrame& consumed) const;
++        void                                 onMonitorCompositingChanged();
++        void                                 watchMonitorDPMS(PHLMONITOR monitor);
++        std::vector<std::pair<PHLMONITORREF, CHyprSignalListener>> m_dpmsListeners;
+ 
+         struct SManagedSession {
+             SManagedSession(UP<CScreenshareSession>&& session);
++            ~SManagedSession();
++
++            static void onClientDestroyed(wl_listener* listener, void* data);
+ 
+             UP<CScreenshareSession> m_session;
+             CHyprSignalListener     stoppedListener;
++
++            // the session is the client's, so it ends with the client: a later client could reuse the wl_client address
++            struct {
++                wl_listener      listener;
++                SManagedSession* self = nullptr;
++            } m_clientDestroyed;
+         };
+ 
+         std::vector<UP<SManagedSession>> m_managedSessions;
+@@ -266,6 +356,13 @@ namespace Screenshare {
+         friend class CScreenshareSession;
+     };
+ 
++    // what a mapped window renders changed (see CScreenshareManager::onWindowContentChanged); null or unmapped is ignored
++    void windowContentChanged(const PHLWINDOW& window);
++
++    // an output can be captured: it is enabled and known; it stops being live at its disconnect event (also sent when it
++    // is disabled)
++    bool outputLive(const PHLMONITOR& monitor);
++
+     inline UP<CScreenshareManager>& mgr() {
+         static UP<CScreenshareManager> manager = nullptr;
+         if (!manager && g_pHyprRenderer) {
+diff --git a/src/managers/screenshare/ScreenshareSession.cpp b/src/managers/screenshare/ScreenshareSession.cpp
+index a316081..f92049c 100644
+--- a/src/managers/screenshare/ScreenshareSession.cpp
++++ b/src/managers/screenshare/ScreenshareSession.cpp
+@@ -6,40 +6,46 @@
+ #include "../../ipc/s2/S2.hpp"
+ #include "../eventLoop/EventLoopManager.hpp"
+ #include "../../event/EventBus.hpp"
++#include "../SeatManager.hpp"
++#include "../../desktop/state/FocusState.hpp"
++#include "../../desktop/view/WLSurface.hpp"
++#include "../../desktop/view/window/Window.hpp"
+ 
+ using namespace Screenshare;
+ 
+ CScreenshareSession::CScreenshareSession(PHLMONITOR monitor, wl_client* client) : m_type(SHARE_MONITOR), m_monitor(monitor), m_client(client) {
+-    if UNLIKELY (!m_monitor)
+-        return;
+-
+     init();
+ }
+ 
+ CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client) : m_type(SHARE_WINDOW), m_window(window), m_client(client) {
+-    if UNLIKELY (!m_window)
++    if UNLIKELY (!m_window || !m_window->mapped()) {
++        stop();
+         return;
++    }
+ 
+     m_listeners.windowDestroyed      = m_window->m_events.unmap.listen([this]() { stop(); });
++    m_listeners.windowMoved          = m_window->m_events.move.listen([this] { onCursorOverlayChanged(); });
+     m_listeners.windowSizeChanged    = m_window->m_events.resize.listen([this]() {
+-        calculateConstraints();
+-        m_events.constraintsChanged.emit();
++        onConstraintsChanged();
+     });
++    // the session lives as long as the window: it follows the window to another monitor, and waits while it has none
+     m_listeners.windowMonitorChanged = m_window->m_events.monitorChanged.listen([this]() {
+-        const auto PMONITOR = monitor();
+-        if (!PMONITOR) {
+-            stop();
++        if (m_stopped)
+             return;
+-        }
+ 
+-        m_listeners.monitorDestroyed   = PMONITOR->m_events.disconnect.listen([this]() { stop(); });
+-        m_listeners.monitorModeChanged = PMONITOR->m_events.modeChanged.listen([this]() {
+-            calculateConstraints();
+-            m_events.constraintsChanged.emit();
+-        });
++        if (const auto PMONITOR = monitor())
++            m_listeners.monitorModeChanged = PMONITOR->m_events.modeChanged.listen([this]() { onConstraintsChanged(); });
++        else
++            m_listeners.monitorModeChanged.reset();
+ 
+-        calculateConstraints();
+-        m_events.constraintsChanged.emit();
++        onConstraintsChanged();
++        if (m_stopped || !monitor())
++            return;
++
++        for (const auto& frame : Screenshare::mgr()->m_pendingFrames) {
++            if (frame && frame->m_session.get() == this && frame->m_waitingForMonitor && !frame->done())
++                frame->scheduleCopy();
++        }
+     });
+ 
+     init();
+@@ -47,9 +53,6 @@ CScreenshareSession::CScreenshareSession(PHLWINDOW window, wl_client* client) :
+ 
+ CScreenshareSession::CScreenshareSession(PHLMONITOR monitor, CBox captureRegion, wl_client* client) :
+     m_type(SHARE_REGION), m_monitor(monitor), m_captureBox(captureRegion), m_client(client) {
+-    if UNLIKELY (!m_monitor)
+-        return;
+-
+     init();
+ }
+ 
+@@ -65,10 +68,9 @@ CScreenshareSession::CScreenshareSession(SP<CWorkspaceCaptureSource> workspace,
+         }
+ 
+         m_listeners.monitorDestroyed = PMONITOR->m_events.disconnect.listen([this]() { stop(); });
+-        const auto OLD_SIZE          = m_bufferSize;
+-        calculateConstraints();
+-        if (OLD_SIZE != m_bufferSize)
+-            m_events.constraintsChanged.emit();
++        onConstraintsChanged();
++        if (m_stopped)
++            return;
+ 
+         PMONITOR->scheduleFrame(Aquamarine::IOutput::AQ_SCHEDULE_NEEDS_FRAME);
+         g_pHyprRenderer->damageMonitor(PMONITOR);
+@@ -88,6 +90,16 @@ void CScreenshareSession::stop() {
+         return;
+     m_stopped = true;
+ 
++    if (Screenshare::mgr()) {
++        for (const auto PENDING = Screenshare::mgr()->m_pendingFrames; const auto& frame : PENDING) {
++            if (!frame || frame->m_session.get() != this || !frame->m_shared || frame->finished())
++                continue;
++
++            frame->m_failed = true;
++            frame->m_callback(RESULT_STOPPED);
++        }
++    }
++
+     screenshareEvents(false);
+     m_events.stopped.emit();
+ }
+@@ -102,7 +114,7 @@ bool CScreenshareSession::isStale() {
+ 
+ void CScreenshareSession::init() {
+     const auto PMONITOR = monitor();
+-    if (!PMONITOR) {
++    if (!PMONITOR || ((m_type == SHARE_MONITOR || m_type == SHARE_REGION) && !outputLive(PMONITOR))) {
+         stop();
+         return;
+     }
+@@ -113,7 +125,14 @@ void CScreenshareSession::init() {
+     m_shareStopTimer = makeShared<CEventLoopTimer>(
+         std::chrono::milliseconds(500),
+         [this](SP<CEventLoopTimer> self, void* data) {
+-            // if this fires, then it's been half a second since the last frame, so we aren't sharing
++            // Half a second without a copy. A client still waiting on a frame is still sharing: a source that doesn't
++            // change produces no copies.
++            if (std::ranges::any_of(Screenshare::mgr()->m_pendingFrames,
++                                    [this](const auto& frame) { return frame && frame->m_shared && !frame->done() && frame->m_session.get() == this; })) {
++                m_shareStopTimer->updateTimeout(std::chrono::milliseconds(500));
++                return;
++            }
++
+             screenshareEvents(false);
+         },
+         nullptr);
+@@ -125,11 +144,11 @@ void CScreenshareSession::init() {
+     // dims so m_bufferSize matches the int32 size we send to the client
+     m_captureBox.scale(PMONITOR->m_scale).round();
+ 
+-    m_listeners.monitorDestroyed = PMONITOR->m_events.disconnect.listen([this]() { stop(); });
++    if (m_type != SHARE_WINDOW)
++        m_listeners.monitorDestroyed = PMONITOR->m_events.disconnect.listen([this]() { stop(); });
+     if (m_type != SHARE_WORKSPACE)
+         m_listeners.monitorModeChanged = PMONITOR->m_events.modeChanged.listen([this]() {
+-            calculateConstraints();
+-            m_events.constraintsChanged.emit();
++            onConstraintsChanged();
+         });
+ 
+     calculateConstraints();
+@@ -148,9 +167,11 @@ void CScreenshareSession::calculateConstraints() {
+         return;
+     }
+ 
++    // a window without a monitor keeps its last constraints until it is on one again
+     const auto PMONITOR = monitor();
+     if (!PMONITOR) {
+-        stop();
++        if (m_type != SHARE_WINDOW)
++            stop();
+         return;
+     }
+ 
+@@ -171,7 +192,8 @@ void CScreenshareSession::calculateConstraints() {
+             m_name       = PMONITOR->m_name;
+             break;
+         case SHARE_WINDOW:
+-            m_bufferSize = (m_window->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT) * PMONITOR->m_scale).round();
++            // the size the client renders to, as the capture render uses it; an animated resize is one change
++            m_bufferSize = (m_window->size(Desktop::View::IGeometric::GEOMETRIC_GOAL) * PMONITOR->m_scale).round();
+             m_name       = m_window->metadata().title();
+             break;
+         case SHARE_REGION:
+@@ -188,6 +210,42 @@ void CScreenshareSession::calculateConstraints() {
+     LOG(Log::TRACE, "constraints changed for {}", m_name);
+ }
+ 
++// Clients get the new constraints first; then each waiting frame either fails with RESULT_BUFFER_CONSTRAINTS (its
++// buffer no longer fits) or, for a window, copies now: a frame at new constraints is new content and must not wait
++// for the window to change again.
++void CScreenshareSession::onConstraintsChanged() {
++    if (m_stopped)
++        return;
++
++    const auto OLD_FORMATS     = m_formats;
++    const auto OLD_BUFFER_SIZE = m_bufferSize;
++
++    calculateConstraints();
++    if (m_stopped)
++        return;
++
++    if (m_bufferSize == OLD_BUFFER_SIZE && m_formats == OLD_FORMATS)
++        return;
++
++    m_events.constraintsChanged.emit();
++
++    if (m_type == SHARE_WINDOW) {
++        m_windowContentPending = true;
++        m_windowContentVersion++;
++    }
++
++    for (const auto PENDING = Screenshare::mgr()->m_pendingFrames; const auto& frame : PENDING) {
++        if (!frame || !frame->m_shared || frame->done() || frame->m_copyInFlight || frame->m_session.get() != this)
++            continue;
++
++        if (!frame->bufferFitsConstraints()) {
++            frame->m_failed = true;
++            frame->m_callback(RESULT_BUFFER_CONSTRAINTS);
++        } else if (m_type == SHARE_WINDOW)
++            frame->scheduleCopy();
++    }
++}
++
+ void CScreenshareSession::screenshareEvents(bool startSharing) {
+     m_stale = !startSharing;
+     if (startSharing && !m_sharing) {
+@@ -229,7 +287,31 @@ UP<CScreenshareFrame> CScreenshareSession::nextFrame(bool overlayCursor) {
+     UP<CScreenshareFrame> frame = makeUnique<CScreenshareFrame>(m_self, overlayCursor, !m_sharing);
+     frame->m_self               = frame;
+ 
+-    Screenshare::mgr()->m_pendingFrames.emplace_back(frame);
++    Screenshare::mgr()->addPendingFrame(frame);
+ 
+     return frame;
+ }
++
++void CScreenshareSession::onCursorOverlayChanged() {
++    if (m_stopped || m_type != SHARE_WINDOW || !(m_cursorInLastCopy || cursorOverWindow()))
++        return;
++
++    m_cursorChanged = true;
++    for (const auto& frame : Screenshare::mgr()->m_pendingFrames) {
++        if (frame && frame->m_shared && !frame->done() && frame->m_overlayCursor && frame->m_session.get() == this)
++            frame->scheduleCopy();
++    }
++}
++
++bool CScreenshareSession::cursorOverWindow() const {
++    if (m_type != SHARE_WINDOW || !m_window || Desktop::focusState()->window() != m_window)
++        return false;
++
++    const auto POINTERFOCUS   = g_pSeatManager->m_state.pointerFocus.lock();
++    const auto POINTERSURFACE = POINTERFOCUS ? Desktop::View::CWLSurface::fromResource(POINTERFOCUS) : nullptr;
++    if (!POINTERSURFACE)
++        return false;
++
++    const auto BOX = POINTERSURFACE->getSurfaceBoxGlobal();
++    return BOX.has_value() && !BOX->intersection(m_window->getFullWindowBoundingBox()).empty();
++}
+diff --git a/src/pointer/PointerManager.cpp b/src/pointer/PointerManager.cpp
+index 54eb8cb..ca48fa4 100644
+--- a/src/pointer/PointerManager.cpp
++++ b/src/pointer/PointerManager.cpp
+@@ -480,6 +480,8 @@ void CPointerManager::onCursorMoved() {
+ 
+     if (recalc)
+         updateCursorBackend();
++
++    m_events.cursorMoved.emit();
+ }
+ 
+ bool CPointerManager::attemptHardwareCursor(SP<CPointerManager::SMonitorPointerState> state) {
+diff --git a/src/pointer/PointerManager.hpp b/src/pointer/PointerManager.hpp
+index 72e24d7..119b68e 100644
+--- a/src/pointer/PointerManager.hpp
++++ b/src/pointer/PointerManager.hpp
+@@ -116,6 +116,7 @@ namespace Pointer {
+ 
+         struct {
+             CSignalT<> cursorChanged;
++            CSignalT<> cursorMoved;
+         } m_events;
+ 
+       private:
+diff --git a/src/protocols/ImageCaptureSource.cpp b/src/protocols/ImageCaptureSource.cpp
+index 0c3e0cd..674a4a7 100644
+--- a/src/protocols/ImageCaptureSource.cpp
++++ b/src/protocols/ImageCaptureSource.cpp
+@@ -1,4 +1,5 @@
+ #include "ImageCaptureSource.hpp"
++#include <utility>
+ #include "core/Output.hpp"
+ #include "../output/Monitor.hpp"
+ #include "../desktop/view/window/Window.hpp"
+@@ -7,11 +8,16 @@
+ #include "ForeignToplevel.hpp"
+ #include "ExtWorkspace.hpp"
+ #include "hyprland-workspace-image-capture-source-v1.hpp"
++#include "../managers/screenshare/ScreenshareManager.hpp"
+ 
+ CImageCaptureSource::CImageCaptureSource(SP<CExtImageCaptureSourceV1> resource, PHLMONITOR pMonitor) : m_resource(resource), m_monitor(pMonitor) {
+     if UNLIKELY (!good())
+         return;
+ 
++    m_goneEmitted = !Screenshare::outputLive(pMonitor);
++    if (pMonitor)
++        m_listeners.gone = pMonitor->m_events.disconnect.listen([this]() { onGone(); });
++
+     m_resource->setData(this);
+     m_resource->setDestroy([this](CExtImageCaptureSourceV1* pMgr) { PROTO::imageCaptureSource->destroyResource(this); });
+     m_resource->setOnDestroy([this](CExtImageCaptureSourceV1* pMgr) { PROTO::imageCaptureSource->destroyResource(this); });
+@@ -21,6 +27,12 @@ CImageCaptureSource::CImageCaptureSource(SP<CExtImageCaptureSourceV1> resource,
+     if UNLIKELY (!good())
+         return;
+ 
++    m_goneEmitted = !pWindow || !pWindow->mapped();
++    if (pWindow) {
++        m_listeners.gone = pWindow->m_events.unmap.listen([this]() { onGone(); });
++        m_listeners.monitorChanged = pWindow->m_events.monitorChanged.listen([this]() { m_events.monitorChanged.emit(); });
++    }
++
+     m_resource->setData(this);
+     m_resource->setDestroy([this](CExtImageCaptureSourceV1* pMgr) { PROTO::imageCaptureSource->destroyResource(this); });
+     m_resource->setOnDestroy([this](CExtImageCaptureSourceV1* pMgr) { PROTO::imageCaptureSource->destroyResource(this); });
+@@ -62,6 +74,29 @@ std::string CImageCaptureSource::getTypeName() {
+     return "error";
+ }
+ 
++PHLMONITOR CImageCaptureSource::monitor() {
++    if (gone())
++        return nullptr;
++    if (const auto MONITOR = m_monitor.lock())
++        return MONITOR;
++    if (const auto WINDOW = m_window.lock())
++        return WINDOW->m_monitor.lock();
++    return nullptr;
++}
++
++void CImageCaptureSource::onGone() {
++    if (std::exchange(m_goneEmitted, true))
++        return;
++
++    m_events.gone.emit();
++}
++
++bool CImageCaptureSource::gone() {
++    if (m_workspace)
++        return false;
++    return m_goneEmitted || (m_monitor.expired() && m_window.expired());
++}
++
+ CBox CImageCaptureSource::logicalBox() {
+     if (!m_monitor.expired())
+         return m_monitor->logicalBox();
+@@ -91,25 +126,15 @@ void COutputImageCaptureSourceProtocol::bindManager(wl_client* client, void* dat
+     RESOURCE->setDestroy([](CExtOutputImageCaptureSourceManagerV1* pMgr) { PROTO::imageCaptureSource->destroyResource(pMgr); });
+     RESOURCE->setOnDestroy([](CExtOutputImageCaptureSourceManagerV1* pMgr) { PROTO::imageCaptureSource->destroyResource(pMgr); });
+     RESOURCE->setCreateSource([](CExtOutputImageCaptureSourceManagerV1* pMgr, uint32_t id, wl_resource* output) {
+-        const auto OUTPUT = CWLOutputResource::fromResource(output);
+-        if (!OUTPUT) {
+-            LOG(Log::ERR, "Client tried to create source from invalid output resource");
+-            pMgr->error(-1, "invalid output resource");
+-            return;
+-        }
+-
+-        PHLMONITOR pMonitor = OUTPUT->m_monitor.lock();
+-        if (!pMonitor) {
+-            LOG(Log::ERR, "Client tried to create source from invalid output resource");
+-            pMgr->error(-1, "invalid output resource");
+-            return;
+-        }
++        // an output that went away is still a valid argument (the client may not know yet): its source is gone
++        const auto OUTPUT   = CWLOutputResource::fromResource(output);
++        PHLMONITOR pMonitor = OUTPUT ? OUTPUT->m_monitor.lock() : nullptr;
+ 
+-        auto PSOURCE =
++        auto       PSOURCE =
+             PROTO::imageCaptureSource->m_sources.emplace_back(makeShared<CImageCaptureSource>(makeShared<CExtImageCaptureSourceV1>(pMgr->client(), pMgr->version(), id), pMonitor));
+         PSOURCE->m_self = PSOURCE;
+ 
+-        LOG(Log::INFO, "New capture source for monitor: {}", pMonitor->m_name);
++        LOG(Log::INFO, "New capture source for monitor: {}", pMonitor ? pMonitor->m_name : "(gone)");
+     });
+ }
+ 
+@@ -129,18 +154,14 @@ void CToplevelImageCaptureSourceProtocol::bindManager(wl_client* client, void* d
+     RESOURCE->setDestroy([](CExtForeignToplevelImageCaptureSourceManagerV1* pMgr) { PROTO::imageCaptureSource->destroyResource(pMgr); });
+     RESOURCE->setOnDestroy([](CExtForeignToplevelImageCaptureSourceManagerV1* pMgr) { PROTO::imageCaptureSource->destroyResource(pMgr); });
+     RESOURCE->setCreateSource([](CExtForeignToplevelImageCaptureSourceManagerV1* pMgr, uint32_t id, wl_resource* handle) {
++        // a closed handle is still a valid argument (the client may not have seen closed yet): its source is gone
+         PHLWINDOW pWindow = PROTO::foreignToplevel->windowFromHandleResource(handle);
+-        if (!pWindow) {
+-            LOG(Log::ERR, "Client tried to create source from invalid foreign toplevel handle resource");
+-            pMgr->error(-1, "invalid foreign toplevel resource");
+-            return;
+-        }
+ 
+-        auto PSOURCE =
++        auto      PSOURCE =
+             PROTO::imageCaptureSource->m_sources.emplace_back(makeShared<CImageCaptureSource>(makeShared<CExtImageCaptureSourceV1>(pMgr->client(), pMgr->version(), id), pWindow));
+         PSOURCE->m_self = PSOURCE;
+ 
+-        LOG(Log::INFO, "New capture source for foreign toplevel: {}", pWindow->metadata().title());
++        LOG(Log::INFO, "New capture source for foreign toplevel: {}", pWindow ? pWindow->metadata().title() : "(gone)");
+     });
+ }
+ 
+diff --git a/src/protocols/ImageCaptureSource.hpp b/src/protocols/ImageCaptureSource.hpp
+index a0d7790..ceab727 100644
+--- a/src/protocols/ImageCaptureSource.hpp
++++ b/src/protocols/ImageCaptureSource.hpp
+@@ -25,10 +25,28 @@ class CImageCaptureSource {
+     std::string             getName();
+     std::string             getTypeName();
+     CBox                    logicalBox();
++    // the output the source is on now: the output itself, or the window's current monitor; null for a workspace source
++    // and for a source that is gone
++    PHLMONITOR              monitor();
++    // the output was disconnected or disabled, or the window unmapped; a source that is gone stays gone
++    bool                    gone();
+ 
+     WP<CImageCaptureSource> m_self;
+ 
++    struct {
++        CSignalT<> gone;           // see gone(); emitted once, and not for a source already gone when created
++        CSignalT<> monitorChanged; // a window source moved to another monitor, or lost its monitor
++    } m_events;
++
+   private:
++    struct {
++        CHyprSignalListener gone;
++        CHyprSignalListener monitorChanged;
++    } m_listeners;
++    bool m_goneEmitted = false;
++
++    void onGone();
++
+     SP<CExtImageCaptureSourceV1>             m_resource;
+ 
+     PHLMONITORREF                            m_monitor;
+@@ -37,6 +55,8 @@ class CImageCaptureSource {
+ 
+     friend class CImageCopyCaptureSession;
+     friend class CImageCopyCaptureCursorSession;
++    friend class CImageCopyCaptureCursorCaptureSession;
++    friend class CImageCopyCaptureCursorFrame;
+ };
+ 
+ class COutputImageCaptureSourceProtocol : public IWaylandProtocol {
+diff --git a/src/protocols/ImageCopyCapture.cpp b/src/protocols/ImageCopyCapture.cpp
+index 4b0f92a..2047950 100644
+--- a/src/protocols/ImageCopyCapture.cpp
++++ b/src/protocols/ImageCopyCapture.cpp
+@@ -8,6 +8,7 @@
+ #include "../render/OpenGL.hpp"
+ #include "../desktop/state/FocusState.hpp"
+ #include "render/Renderer.hpp"
++#include "../managers/eventLoop/EventLoopManager.hpp"
+ #include <algorithm>
+ 
+ using namespace Screenshare;
+@@ -33,12 +34,14 @@ CImageCopyCaptureSession::CImageCopyCaptureSession(SP<CExtImageCopyCaptureSessio
+         m_frame = PFRAME;
+     });
+ 
+-    if (m_source->m_monitor)
+-        m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_monitor.lock());
+-    else if (m_source->m_window)
+-        m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_window.lock());
+-    else if (m_source->m_workspace)
+-        m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_workspace);
++    if (!m_source->gone()) {
++        if (m_source->m_monitor)
++            m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_monitor.lock());
++        else if (m_source->m_window)
++            m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_window.lock());
++        else if (m_source->m_workspace)
++            m_session = Screenshare::mgr()->newSession(m_resource->client(), m_source->m_workspace);
++    }
+ 
+     if UNLIKELY (!m_session || !m_session->isActive()) {
+         m_resource->sendStopped();
+@@ -47,23 +50,16 @@ CImageCopyCaptureSession::CImageCopyCaptureSession(SP<CExtImageCopyCaptureSessio
+ 
+     sendConstraints();
+ 
+-    m_listeners.constraintsChanged = m_session->m_events.constraintsChanged.listen([this]() {
+-        if (m_frame && m_frame->m_captured && m_bufferSize != m_session->bufferSize())
+-            m_frame->fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
+-        sendConstraints();
+-    });
+-    m_listeners.stopped            = m_session->m_events.stopped.listen([this]() {
+-        if (m_frame && m_frame->m_captured)
+-            m_frame->fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+-        m_resource->sendStopped();
+-    });
++    // the session fails its own captured frames when it stops, and those whose buffer no longer fits after this
++    m_listeners.constraintsChanged = m_session->m_events.constraintsChanged.listen([this]() { sendConstraints(); });
++    m_listeners.stopped            = m_session->m_events.stopped.listen([this]() { m_resource->sendStopped(); });
+ }
+ 
++// The client destroyed the session, so it isn't told it stopped; its frames stay and a captured one fails (stopped).
+ CImageCopyCaptureSession::~CImageCopyCaptureSession() {
++    m_listeners = {};
+     if (m_session)
+         m_session->stop();
+-    if (m_resource->resource())
+-        m_resource->sendStopped();
+ }
+ 
+ bool CImageCopyCaptureSession::good() {
+@@ -104,7 +100,7 @@ void CImageCopyCaptureSession::sendConstraints() {
+     m_resource->sendDone();
+ }
+ 
+-CImageCopyCaptureCursorSession::CImageCopyCaptureCursorSession(SP<CExtImageCopyCaptureCursorSessionV1> resource, SP<CImageCaptureSource> source, SP<CWLPointerResource> pointer) :
++CImageCopyCaptureCursorSession::CImageCopyCaptureCursorSession(SP<CExtImageCopyCaptureCursorSessionV1> resource, SP<CImageCaptureSource> source, WP<CWLPointerResource> pointer) :
+     m_resource(resource), m_source(source), m_pointer(pointer) {
+     if UNLIKELY (!good())
+         return;
+@@ -113,229 +109,302 @@ CImageCopyCaptureCursorSession::CImageCopyCaptureCursorSession(SP<CExtImageCopyC
+     m_resource->setOnDestroy([this](CExtImageCopyCaptureCursorSessionV1* pMgr) { PROTO::imageCopyCapture->destroyResource(this); });
+ 
+     m_resource->setGetCaptureSession([this](CExtImageCopyCaptureCursorSessionV1* pMgr, uint32_t id) {
+-        if (m_session || m_sessionResource) {
++        if (m_captureSessionCreated) {
+             LOG(Log::ERR, "Duplicate cursor copy capture session for source: \"{}\"", m_source->getName());
+             m_resource->error(EXT_IMAGE_COPY_CAPTURE_CURSOR_SESSION_V1_ERROR_DUPLICATE_SESSION, "duplicate session");
+             return;
+         }
+ 
+-        m_sessionResource = makeShared<CExtImageCopyCaptureSessionV1>(pMgr->client(), pMgr->version(), id);
++        m_captureSessionCreated = true;
++        auto& PSESSION          = PROTO::imageCopyCapture->m_cursorCaptureSessions.emplace_back(
++            makeShared<CImageCopyCaptureCursorCaptureSession>(makeShared<CExtImageCopyCaptureSessionV1>(pMgr->client(), pMgr->version(), id), m_source, m_pointer));
++        PSESSION->m_self = PSESSION;
++        PSESSION->start();
++    });
+ 
+-        m_sessionResource->setDestroy([this](CExtImageCopyCaptureSessionV1* pMgr) { destroyCaptureSession(); });
+-        m_sessionResource->setOnDestroy([this](CExtImageCopyCaptureSessionV1* pMgr) { destroyCaptureSession(); });
++    if (!m_source || m_source->m_workspace)
++        return;
+ 
+-        m_sessionResource->setCreateFrame([this](CExtImageCopyCaptureSessionV1* pMgr, uint32_t id) {
+-            if UNLIKELY (!m_sessionResource)
+-                return;
++    m_listeners.sourceGone     = m_source->m_events.gone.listen([this]() { onSourceGone(); });
++    m_listeners.monitorChanged = m_source->m_events.monitorChanged.listen([this]() { followMonitor(); });
+ 
+-            if (m_frameResource) {
+-                LOG(Log::ERR, "Duplicate frame in session for source: \"{}\"", m_source->getName());
+-                m_resource->error(EXT_IMAGE_COPY_CAPTURE_SESSION_V1_ERROR_DUPLICATE_FRAME, "duplicate frame");
+-                return;
+-            }
++    if (m_source->gone()) {
++        onSourceGone();
++        return;
++    }
+ 
+-            createFrame(makeShared<CExtImageCopyCaptureFrameV1>(pMgr->client(), pMgr->version(), id));
+-        });
++    followMonitor();
++}
+ 
+-        // Workspace captures are a cursor-free placeholder for now.
+-        if (!m_source || m_source->m_workspace || (!m_source->m_monitor && !m_source->m_window)) {
+-            m_sessionResource->sendStopped();
+-            return;
+-        }
++// cursor events are sent on the commits of the monitor the source is on now
++void CImageCopyCaptureCursorSession::followMonitor() {
++    if (m_sourceGone)
++        return;
++
++    if (const auto PMONITOR = m_source->monitor())
++        m_listeners.commit = PMONITOR->m_events.commit.listen([this]() { sendCursorEvents(); });
++    else
++        m_listeners.commit.reset();
+ 
+-        m_session = Screenshare::mgr()->newCursorSession(pMgr->client(), m_pointer);
+-        if UNLIKELY (!m_session) {
+-            m_sessionResource->sendStopped();
++    sendCursorEvents();
++}
++
++// the cursor leaves for good
++void CImageCopyCaptureCursorSession::onSourceGone() {
++    if (m_sourceGone)
++        return;
++
++    m_sourceGone = true;
++    m_listeners.commit.reset();
++    m_listeners.monitorChanged.reset();
++    if (m_entered && good()) {
++        m_entered = false;
++        m_resource->sendLeave();
++    }
++}
++
++CImageCopyCaptureCursorSession::~CImageCopyCaptureCursorSession() = default;
++
++bool CImageCopyCaptureCursorSession::good() {
++    return m_resource && m_resource->resource();
++}
++
++CImageCopyCaptureCursorCaptureSession::CImageCopyCaptureCursorCaptureSession(SP<CExtImageCopyCaptureSessionV1> resource, SP<CImageCaptureSource> source,
++                                                                             WP<CWLPointerResource> pointer) : m_resource(resource), m_source(source), m_pointer(pointer) {
++    if UNLIKELY (!good())
++        return;
++
++    m_resource->setDestroy([this](CExtImageCopyCaptureSessionV1* pMgr) { PROTO::imageCopyCapture->destroyResource(this); });
++    m_resource->setOnDestroy([this](CExtImageCopyCaptureSessionV1* pMgr) { PROTO::imageCopyCapture->destroyResource(this); });
++
++    m_resource->setCreateFrame([this](CExtImageCopyCaptureSessionV1* pMgr, uint32_t id) {
++        if (m_frame) {
++            LOG(Log::ERR, "Duplicate frame in cursor session for source: \"{}\"", m_source ? m_source->getName() : "");
++            m_resource->error(EXT_IMAGE_COPY_CAPTURE_SESSION_V1_ERROR_DUPLICATE_FRAME, "duplicate frame");
+             return;
+         }
+ 
+-        sendConstraints();
+-
+-        m_listeners.constraintsChanged = m_session->m_events.constraintsChanged.listen([this]() { sendConstraints(); });
+-        m_listeners.stopped            = m_session->m_events.stopped.listen([this]() { destroyCaptureSession(); });
++        auto& PFRAME = PROTO::imageCopyCapture->m_cursorFrames.emplace_back(
++            makeShared<CImageCopyCaptureCursorFrame>(makeShared<CExtImageCopyCaptureFrameV1>(pMgr->client(), pMgr->version(), id), m_self));
++        PFRAME->m_self = PFRAME;
++        m_frame        = PFRAME;
+     });
++}
+ 
+-    if (!m_source || m_source->m_workspace || (!m_source->m_monitor && !m_source->m_window))
++void CImageCopyCaptureCursorCaptureSession::start() {
++    if UNLIKELY (!good())
+         return;
+ 
+-    const auto PMONITOR = m_source->m_monitor.expired() ? m_source->m_window->m_monitor.lock() : m_source->m_monitor.lock();
+-    if (!PMONITOR)
++    // Workspace captures are a cursor-free placeholder for now.
++    if (!m_source || m_source->m_workspace || m_source->gone() || !m_pointer) {
++        onStopped();
+         return;
++    }
+ 
+-    // TODO: add listeners for source being destroyed
+-    sendCursorEvents();
+-    m_listeners.commit = PMONITOR->m_events.commit.listen([this, PMONITOR]() { sendCursorEvents(); });
++    m_session = Screenshare::mgr()->newCursorSession(m_resource->client(), m_pointer);
++    if UNLIKELY (!m_session) {
++        onStopped();
++        return;
++    }
++
++    // listening first, so a session that stops while starting still reports it
++    m_listeners.stopped            = m_session->m_events.stopped.listen([this]() { onStopped(); });
++    m_listeners.constraintsChanged = m_session->m_events.constraintsChanged.listen([this]() { sendConstraints(); });
++    // the cursor share ends with its source; a frame waiting for a monitor to render on retries when the source moves
++    m_listeners.sourceGone = m_source->m_events.gone.listen([this]() {
++        if (m_session)
++            m_session->stop();
++    });
++    m_listeners.sourceMonitorChanged = m_source->m_events.monitorChanged.listen([this]() {
++        if (m_session)
++            m_session->retryFrame();
++    });
++
++    sendConstraints();
+ }
+ 
+-CImageCopyCaptureCursorSession::~CImageCopyCaptureCursorSession() {
+-    destroyCaptureSession();
++CImageCopyCaptureCursorCaptureSession::~CImageCopyCaptureCursorCaptureSession() {
++    m_listeners = {};
++    // a frame still waiting fails; the client destroyed this session, so it isn't told it stopped
++    if (m_session)
++        m_session->stop();
+ }
+ 
+-bool CImageCopyCaptureCursorSession::good() {
++bool CImageCopyCaptureCursorCaptureSession::good() {
+     return m_resource && m_resource->resource();
+ }
+ 
+-void CImageCopyCaptureCursorSession::destroyCaptureSession() {
++void CImageCopyCaptureCursorCaptureSession::onStopped() {
++    if (m_stopped)
++        return;
++
++    m_stopped = true;
+     m_listeners.constraintsChanged.reset();
+-    m_listeners.stopped.reset();
++    if (good())
++        m_resource->sendStopped();
++}
+ 
+-    if (m_session && m_frameResource && m_frameResource->resource())
+-        m_frameResource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+-    m_frameResource.reset();
++void CImageCopyCaptureCursorCaptureSession::sendConstraints() {
++    if UNLIKELY (!m_session || m_stopped || !good())
++        return;
+ 
+-    m_sessionResource.reset();
+-    m_session.reset();
+-}
++    // no constraints until the cursor's first compositor-drawn image; frames wait for them
++    auto format = m_session->format();
++    if (format == DRM_FORMAT_INVALID)
++        return;
+ 
+-void CImageCopyCaptureCursorSession::createFrame(SP<CExtImageCopyCaptureFrameV1> resource) {
+-    m_frameResource = resource;
+-    m_captured      = false;
+-    m_buffer.reset();
++    m_resource->sendShmFormat(NFormatUtils::drmToShm(format));
+ 
+-    m_frameResource->setDestroy([this](CExtImageCopyCaptureFrameV1* pMgr) { m_frameResource.reset(); });
+-    m_frameResource->setOnDestroy([this](CExtImageCopyCaptureFrameV1* pMgr) { m_frameResource.reset(); });
++    auto     modifiers = g_pHyprRenderer->getDRMFormatModifiers(format);
+ 
+-    m_frameResource->setAttachBuffer([this](CExtImageCopyCaptureFrameV1* pMgr, wl_resource* buf) {
+-        if UNLIKELY (!m_frameResource || !m_frameResource->resource())
+-            return;
++    wl_array modsArr;
++    wl_array_init(&modsArr);
++    if (const auto PMODIFIERS = sc<uint64_t*>(wl_array_add(&modsArr, modifiers.size() * sizeof(uint64_t))))
++        std::ranges::copy(modifiers, PMODIFIERS);
++    m_resource->sendDmabufFormat(format, &modsArr);
++    wl_array_release(&modsArr);
++
++    dev_t           device    = PROTO::linuxDma->getMainDevice();
++    struct wl_array deviceArr = {
++        .size = sizeof(device),
++        .data = sc<void*>(&device),
++    };
++    m_resource->sendDmabufDevice(&deviceArr);
++
++    m_bufferSize = m_session->bufferSize();
++    m_resource->sendBufferSize(m_bufferSize.x, m_bufferSize.y);
+ 
++    m_resource->sendDone();
++}
++
++CImageCopyCaptureCursorFrame::CImageCopyCaptureCursorFrame(SP<CExtImageCopyCaptureFrameV1> resource, WP<CImageCopyCaptureCursorCaptureSession> session) :
++    m_resource(resource), m_session(session) {
++    if UNLIKELY (!good())
++        return;
++
++    m_resource->setDestroy([this](CExtImageCopyCaptureFrameV1* pMgr) { PROTO::imageCopyCapture->destroyResource(this); });
++    m_resource->setOnDestroy([this](CExtImageCopyCaptureFrameV1* pMgr) { PROTO::imageCopyCapture->destroyResource(this); });
++
++    m_resource->setAttachBuffer([this](CExtImageCopyCaptureFrameV1* pMgr, wl_resource* buf) {
+         if (m_captured) {
+             LOG(Log::ERR, "Frame already captured in attach_buffer, {:x}", (uintptr_t)this);
+-            m_frameResource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "already captured");
+-            m_frameResource.reset();
++            m_resource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "already captured");
+             return;
+         }
+ 
+         auto PBUFFERRES = CWLBufferResource::fromResource(buf);
+         if (!PBUFFERRES || !PBUFFERRES->m_buffer) {
+             LOG(Log::ERR, "Invalid buffer in attach_buffer {:x}", (uintptr_t)this);
+-            m_frameResource->error(-1, "invalid buffer");
+-            m_frameResource.reset();
++            m_resource->error(-1, "invalid buffer");
+             return;
+         }
+ 
+         m_buffer = PBUFFERRES->m_buffer.lock();
+     });
+ 
+-    m_frameResource->setDamageBuffer([this](CExtImageCopyCaptureFrameV1* pMgr, int32_t x, int32_t y, int32_t w, int32_t h) {
+-        if UNLIKELY (!m_frameResource || !m_frameResource->resource())
+-            return;
+-
++    m_resource->setDamageBuffer([this](CExtImageCopyCaptureFrameV1* pMgr, int32_t x, int32_t y, int32_t w, int32_t h) {
+         if (m_captured) {
+             LOG(Log::ERR, "Frame already captured in damage_buffer, {:x}", (uintptr_t)this);
+-            m_frameResource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "already captured");
+-            m_frameResource.reset();
++            m_resource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "already captured");
+             return;
+         }
+ 
+-        if (x < 0 || y < 0 || w <= 0 || h <= 0) {
+-            m_frameResource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_INVALID_BUFFER_DAMAGE, "invalid buffer damage");
+-            m_frameResource.reset();
+-            return;
+-        }
++        if (x < 0 || y < 0 || w <= 0 || h <= 0)
++            m_resource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_INVALID_BUFFER_DAMAGE, "invalid buffer damage");
+ 
+         // we don't really need to keep track of damage for cursor frames because we will just copy the whole thing
+     });
+ 
+-    m_frameResource->setCapture([this](CExtImageCopyCaptureFrameV1* pMgr) {
+-        if UNLIKELY (!m_frameResource || !m_frameResource->resource())
+-            return;
+-
++    m_resource->setCapture([this](CExtImageCopyCaptureFrameV1* pMgr) {
+         if (m_captured) {
+             LOG(Log::ERR, "Frame already captured in capture, {:x}", (uintptr_t)this);
+-            m_frameResource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "already captured");
+-            m_frameResource.reset();
++            m_resource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_ALREADY_CAPTURED, "already captured");
+             return;
+         }
+ 
+-        if (!m_session) {
+-            m_captured = true;
+-            m_frameResource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
++        m_captured          = true;
++        const auto PSESSION = m_session.lock();
++        if (!PSESSION || !PSESSION->m_session || PSESSION->m_stopped) {
++            fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
+             return;
+         }
+ 
+-        const auto PMONITOR = m_source->m_monitor.expired() ? m_source->m_window->m_monitor.lock() : m_source->m_monitor.lock();
+-
+-        auto       sourceBoxCallback = [this]() { return m_source ? m_source->logicalBox() : CBox(); };
+-        auto       error             = m_session->share(PMONITOR, m_buffer, sourceBoxCallback, [this](eScreenshareResult result) {
+-            switch (result) {
+-                case RESULT_COPIED: m_frameResource->sendReady(); break;
+-                case RESULT_NOT_COPIED: m_frameResource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN); break;
+-                case RESULT_TIMESTAMP:
+-                    auto [sec, nsec] = Time::secNsec(Time::steadyNow());
+-                    uint32_t tvSecHi = (sizeof(sec) > 4) ? sec >> 32 : 0;
+-                    uint32_t tvSecLo = sec & 0xFFFFFFFF;
+-                    m_frameResource->sendPresentationTime(tvSecHi, tvSecLo, nsec);
+-                    break;
+-            }
+-        });
+-
+-        if (!m_frameResource)
+-            return;
++        const auto& SOURCE = PSESSION->m_source;
++        auto        error  = PSESSION->m_session->share(
++            [source = WP<CImageCaptureSource>(SOURCE)]() { return source ? source->monitor() : nullptr; }, m_buffer,
++            [source = WP<CImageCaptureSource>(SOURCE)]() { return source ? source->logicalBox() : CBox(); },
++            [self = m_self](eScreenshareResult result) {
++                if (self)
++                    self->onResult(result);
++            });
+ 
+         switch (error) {
+-            case ERROR_NONE: m_captured = true; break;
+-            case ERROR_NO_BUFFER:
+-                m_frameResource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_NO_BUFFER, "no buffer attached");
+-                m_frameResource.reset();
+-                break;
++            case ERROR_NONE: break;
++            case ERROR_NO_BUFFER: m_resource->error(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_ERROR_NO_BUFFER, "no buffer attached"); break;
+             case ERROR_BUFFER_SIZE:
+-            case ERROR_BUFFER_FORMAT: m_frameResource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS); break;
+-            case ERROR_STOPPED: m_frameResource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED); break;
+-            case ERROR_UNKNOWN: m_frameResource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN); break;
++            case ERROR_BUFFER_FORMAT: fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS); break;
++            case ERROR_STOPPED: fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED); break;
++            case ERROR_UNKNOWN: fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN); break;
+         }
+     });
+ 
+-    if (!m_session)
++    const auto PSESSION = m_session.lock();
++    if (!PSESSION || !PSESSION->m_session || PSESSION->m_stopped)
+         return;
+ 
+     // we should always copy over the entire cursor image, it doesn't cost much
+-    m_frameResource->sendDamage(0, 0, m_bufferSize.x, m_bufferSize.y);
++    m_resource->sendDamage(0, 0, PSESSION->m_bufferSize.x, PSESSION->m_bufferSize.y);
+ 
+     // Images are always sent in NORMAL transforms
+-    m_frameResource->sendTransform(WL_OUTPUT_TRANSFORM_NORMAL);
++    m_resource->sendTransform(WL_OUTPUT_TRANSFORM_NORMAL);
+ }
+ 
+-void CImageCopyCaptureCursorSession::sendConstraints() {
+-    if UNLIKELY (!m_session || !m_sessionResource)
+-        return;
+-
+-    auto format = m_session->format();
+-    if UNLIKELY (format == DRM_FORMAT_INVALID) {
+-        m_session->stop();
+-        return;
+-    }
+-
+-    m_sessionResource->sendShmFormat(NFormatUtils::drmToShm(format));
++CImageCopyCaptureCursorFrame::~CImageCopyCaptureCursorFrame() {
++    m_finished = true;
++    // the session shares one frame at a time, so its shared frame is this one
++    if (const auto PSESSION = m_session.lock(); m_captured && PSESSION && PSESSION->m_session)
++        PSESSION->m_session->cancelFrame();
++}
+ 
+-    auto     modifiers = g_pHyprRenderer->getDRMFormatModifiers(format);
++bool CImageCopyCaptureCursorFrame::good() {
++    return m_resource && m_resource->resource();
++}
+ 
+-    wl_array modsArr;
+-    wl_array_init(&modsArr);
+-    if (const auto PMODIFIERS = sc<uint64_t*>(wl_array_add(&modsArr, modifiers.size() * sizeof(uint64_t))))
+-        std::ranges::copy(modifiers, PMODIFIERS);
+-    m_sessionResource->sendDmabufFormat(format, &modsArr);
+-    wl_array_release(&modsArr);
++void CImageCopyCaptureCursorFrame::onResult(eScreenshareResult result) {
++    if (m_finished || !good())
++        return;
+ 
+-    dev_t           device    = PROTO::linuxDma->getMainDevice();
+-    struct wl_array deviceArr = {
+-        .size = sizeof(device),
+-        .data = sc<void*>(&device),
+-    };
+-    m_sessionResource->sendDmabufDevice(&deviceArr);
++    switch (result) {
++        case RESULT_COPIED:
++            m_finished = true;
++            m_resource->sendReady();
++            break;
++        case RESULT_NOT_COPIED: fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN); break;
++        case RESULT_BUFFER_CONSTRAINTS: fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS); break;
++        case RESULT_STOPPED: fail(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED); break;
++        case RESULT_TIMESTAMP: {
++            auto [sec, nsec] = Time::secNsec(Time::steadyNow());
++            uint32_t tvSecHi = (sizeof(sec) > 4) ? sec >> 32 : 0;
++            uint32_t tvSecLo = sec & 0xFFFFFFFF;
++            m_resource->sendPresentationTime(tvSecHi, tvSecLo, nsec);
++            break;
++        }
++    }
++}
+ 
+-    m_bufferSize = m_session->bufferSize();
+-    m_sessionResource->sendBufferSize(m_bufferSize.x, m_bufferSize.y);
++void CImageCopyCaptureCursorFrame::fail(extImageCopyCaptureFrameV1FailureReason reason) {
++    if (m_finished || !good())
++        return;
+ 
+-    m_sessionResource->sendDone();
++    m_finished = true;
++    m_resource->sendFailed(reason);
+ }
+ 
+ void CImageCopyCaptureCursorSession::sendCursorEvents() {
+     const auto PERM = g_pDynamicPermissionManager->clientPermissionMode(m_resource->client(), PERMISSION_TYPE_CURSOR_POS);
+-    if (PERM != PERMISSION_RULE_ALLOW_MODE_ALLOW)
++    if (PERM != PERMISSION_RULE_ALLOW_MODE_ALLOW || m_sourceGone || !good())
+         return;
+ 
+-    const auto PMONITOR  = m_source->m_monitor.expired() ? m_source->m_window->m_monitor.lock() : m_source->m_monitor.lock();
+     CBox       sourceBox = m_source->logicalBox();
+     bool       overlaps  = Pointer::mgr()->getCursorBoxGlobal().overlaps(sourceBox);
+ 
+@@ -431,6 +500,14 @@ CImageCopyCaptureFrame::CImageCopyCaptureFrame(SP<CExtImageCopyCaptureFrameV1> r
+                     m_finished = true;
+                     m_resource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_UNKNOWN);
+                     break;
++                case RESULT_BUFFER_CONSTRAINTS:
++                    m_finished = true;
++                    m_resource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_BUFFER_CONSTRAINTS);
++                    break;
++                case RESULT_STOPPED:
++                    m_finished = true;
++                    m_resource->sendFailed(EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
++                    break;
+                 case RESULT_TIMESTAMP:
+                     auto [sec, nsec] = Time::secNsec(Time::steadyNow());
+                     uint32_t tvSecHi = (sizeof(sec) > 4) ? sec >> 32 : 0;
+@@ -468,13 +545,13 @@ CImageCopyCaptureFrame::~CImageCopyCaptureFrame() {
+         m_session->m_frame.reset();
+ }
+ 
++// for a frame not shared with its session; a shared one gets its result from the session
+ void CImageCopyCaptureFrame::fail(extImageCopyCaptureFrameV1FailureReason reason) {
+     if (m_finished)
+         return;
+ 
+     m_finished = true;
+     m_resource->sendFailed(reason);
+-    m_frame.reset();
+ }
+ 
+ bool CImageCopyCaptureFrame::good() {
+@@ -525,10 +602,7 @@ void CImageCopyCaptureProtocol::bindManager(wl_client* client, void* data, uint3
+             return;
+         }
+ 
+-        const auto PERM = g_pDynamicPermissionManager->clientPermissionMode(pMgr->client(), PERMISSION_TYPE_CURSOR_POS);
+-        if (PERM == PERMISSION_RULE_ALLOW_MODE_DENY)
+-            return;
+-
++        // the object is created whatever the permission: a denied client gets no cursor events and black cursor frames
+         m_cursorSessions.emplace_back(makeShared<CImageCopyCaptureCursorSession>(makeShared<CExtImageCopyCaptureCursorSessionV1>(pMgr->client(), pMgr->version(), id), source,
+                                                                                  CWLPointerResource::fromResource(pointer_)));
+ 
+@@ -551,3 +625,11 @@ void CImageCopyCaptureProtocol::destroyResource(CImageCopyCaptureCursorSession*
+ void CImageCopyCaptureProtocol::destroyResource(CImageCopyCaptureFrame* resource) {
+     std::erase_if(m_frames, [&](const auto& other) { return other.get() == resource; });
+ }
++
++void CImageCopyCaptureProtocol::destroyResource(CImageCopyCaptureCursorCaptureSession* resource) {
++    std::erase_if(m_cursorCaptureSessions, [&](const auto& other) { return other.get() == resource; });
++}
++
++void CImageCopyCaptureProtocol::destroyResource(CImageCopyCaptureCursorFrame* resource) {
++    std::erase_if(m_cursorFrames, [&](const auto& other) { return other.get() == resource; });
++}
+diff --git a/src/protocols/ImageCopyCapture.hpp b/src/protocols/ImageCopyCapture.hpp
+index 30bae13..4d67618 100644
+--- a/src/protocols/ImageCopyCapture.hpp
++++ b/src/protocols/ImageCopyCapture.hpp
+@@ -11,7 +11,10 @@
+ 
+ class IHLBuffer;
+ class CWLPointerResource;
++class CImageCopyCaptureCursorFrame;
++class CImageCopyCaptureCursorCaptureSession;
+ namespace Screenshare {
++    enum eScreenshareResult : uint8_t;
+     class CCursorshareSession;
+     class CScreenshareSession;
+     class CScreenshareFrame;
+@@ -72,7 +75,7 @@ class CImageCopyCaptureSession {
+ 
+ class CImageCopyCaptureCursorSession {
+   public:
+-    CImageCopyCaptureCursorSession(SP<CExtImageCopyCaptureCursorSessionV1> resource, SP<CImageCaptureSource> source, SP<CWLPointerResource> pointer);
++    CImageCopyCaptureCursorSession(SP<CExtImageCopyCaptureCursorSessionV1> resource, SP<CImageCaptureSource> source, WP<CWLPointerResource> pointer);
+     ~CImageCopyCaptureCursorSession();
+ 
+     bool good();
+@@ -80,34 +83,81 @@ class CImageCopyCaptureCursorSession {
+   private:
+     SP<CExtImageCopyCaptureCursorSessionV1> m_resource;
+     SP<CImageCaptureSource>                 m_source;
+-    SP<CWLPointerResource>                  m_pointer;
++    WP<CWLPointerResource>                  m_pointer;
+ 
+-    // cursor session stuff
+-    bool     m_entered = false;
+-    Vector2D m_pos     = Vector2D(0, 0);
+-    Vector2D m_hotspot = Vector2D(0, 0);
++    bool                                    m_entered               = false;
++    bool                                    m_captureSessionCreated = false;
++    bool                                    m_sourceGone            = false;
++    Vector2D                                m_pos                   = Vector2D(0, 0);
++    Vector2D                                m_hotspot               = Vector2D(0, 0);
+ 
+-    // capture session stuff
+-    SP<CExtImageCopyCaptureSessionV1>    m_sessionResource;
+-    UP<Screenshare::CCursorshareSession> m_session;
+-    Vector2D                             m_bufferSize = Vector2D(0, 0);
++    struct {
++        CHyprSignalListener commit;
++        CHyprSignalListener monitorChanged;
++        CHyprSignalListener sourceGone;
++    } m_listeners;
+ 
+-    // frame stuff
+-    SP<CExtImageCopyCaptureFrameV1> m_frameResource;
+-    bool                            m_captured = false;
+-    SP<IHLBuffer>                   m_buffer;
++    void sendCursorEvents();
++    void followMonitor();
++    void onSourceGone();
++};
++
++// The capture session of a cursor session. Lives as long as its resource; when the cursor share stops, the client is
++// told and the resource stays.
++class CImageCopyCaptureCursorCaptureSession {
++  public:
++    CImageCopyCaptureCursorCaptureSession(SP<CExtImageCopyCaptureSessionV1> resource, SP<CImageCaptureSource> source, WP<CWLPointerResource> pointer);
++    ~CImageCopyCaptureCursorCaptureSession();
++
++    bool good();
++
++  private:
++    SP<CExtImageCopyCaptureSessionV1>          m_resource;
++    SP<CImageCaptureSource>                    m_source;
++    WP<CWLPointerResource>                     m_pointer;
++    UP<Screenshare::CCursorshareSession>       m_session;
++    WP<CImageCopyCaptureCursorFrame>           m_frame;
++    Vector2D                                   m_bufferSize = Vector2D(0, 0);
++    bool                                       m_stopped    = false;
++
++    WP<CImageCopyCaptureCursorCaptureSession> m_self;
+ 
+     struct {
+         CHyprSignalListener constraintsChanged;
+         CHyprSignalListener stopped;
+-        CHyprSignalListener commit;
++        CHyprSignalListener sourceGone;
++        CHyprSignalListener sourceMonitorChanged;
+     } m_listeners;
+ 
+-    void sendCursorEvents();
+-
+-    void createFrame(SP<CExtImageCopyCaptureFrameV1> resource);
+-    void destroyCaptureSession();
++    void start();
++    void onStopped();
+     void sendConstraints();
++
++    friend class CImageCopyCaptureCursorSession;
++    friend class CImageCopyCaptureCursorFrame;
++};
++
++// A cursor capture frame: lives as long as its resource and gets exactly one of ready or failed once captured.
++class CImageCopyCaptureCursorFrame {
++  public:
++    CImageCopyCaptureCursorFrame(SP<CExtImageCopyCaptureFrameV1> resource, WP<CImageCopyCaptureCursorCaptureSession> session);
++    ~CImageCopyCaptureCursorFrame();
++
++    bool good();
++
++  private:
++    SP<CExtImageCopyCaptureFrameV1>           m_resource;
++    WP<CImageCopyCaptureCursorCaptureSession> m_session;
++    SP<IHLBuffer>                             m_buffer;
++    bool                                      m_captured = false;
++    bool                                      m_finished = false;
++
++    WP<CImageCopyCaptureCursorFrame>          m_self;
++
++    void onResult(Screenshare::eScreenshareResult result);
++    void fail(extImageCopyCaptureFrameV1FailureReason reason);
++
++    friend class CImageCopyCaptureCursorCaptureSession;
+ };
+ 
+ class CImageCopyCaptureProtocol : public IWaylandProtocol {
+@@ -119,16 +169,22 @@ class CImageCopyCaptureProtocol : public IWaylandProtocol {
+     void         destroyResource(CExtImageCopyCaptureManagerV1* resource);
+     void         destroyResource(CImageCopyCaptureSession* resource);
+     void         destroyResource(CImageCopyCaptureCursorSession* resource);
++    void         destroyResource(CImageCopyCaptureCursorCaptureSession* resource);
++    void         destroyResource(CImageCopyCaptureCursorFrame* resource);
+     void         destroyResource(CImageCopyCaptureFrame* resource);
+ 
+   private:
+     std::vector<SP<CExtImageCopyCaptureManagerV1>>  m_managers;
+     std::vector<SP<CImageCopyCaptureSession>>       m_sessions;
+     std::vector<SP<CImageCopyCaptureCursorSession>> m_cursorSessions;
++    std::vector<SP<CImageCopyCaptureCursorCaptureSession>> m_cursorCaptureSessions;
++    std::vector<SP<CImageCopyCaptureCursorFrame>>          m_cursorFrames;
+ 
+     std::vector<SP<CImageCopyCaptureFrame>>         m_frames;
+ 
+     friend class CImageCopyCaptureSession;
++    friend class CImageCopyCaptureCursorSession;
++    friend class CImageCopyCaptureCursorCaptureSession;
+ };
+ 
+ namespace PROTO {
+diff --git a/src/protocols/Screencopy.cpp b/src/protocols/Screencopy.cpp
+index 0a0c29f..9f6ed49 100644
+--- a/src/protocols/Screencopy.cpp
++++ b/src/protocols/Screencopy.cpp
+@@ -25,16 +25,21 @@ CScreencopyClient::CScreencopyClient(SP<CZwlrScreencopyManagerV1> resource_) : m
+ }
+ 
+ void CScreencopyClient::captureOutput(uint32_t frame, int32_t overlayCursor_, wl_resource* output, CBox box) {
++    // an output that went away is still a valid argument (the client may not know yet): its frame fails
+     const auto PMONITORRES = CWLOutputResource::fromResource(output);
+-    if (!PMONITORRES || !PMONITORRES->m_monitor) {
+-        LOG(Log::ERR, "Tried to capture invalid output/monitor in {:x}", (uintptr_t)this);
+-        m_resource->error(-1, "invalid output");
+-        return;
+-    }
+-
+-    const auto PMONITOR = PMONITORRES->m_monitor.lock();
+-    auto       session  = box.w == 0 && box.h == 0 ? Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR) :
+-                                                     Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR, box);
++    const auto PMONITOR    = PMONITORRES ? PMONITORRES->m_monitor.lock() : nullptr;
++    const bool REGION      = box.w != 0 || box.h != 0;
++    // the region is clipped to the output's extents; a frame for an empty region fails
++    if (REGION && PMONITOR)
++        box = box.w > 0 && box.h > 0 ? box.intersection(CBox{{}, PMONITOR->m_size}) : CBox{};
++
++    WP<Screenshare::CScreenshareSession> session;
++    if (!PMONITOR)
++        LOG(Log::ERR, "Tried to capture an output that is gone in {:x}", (uintptr_t)this);
++    else if (!REGION)
++        session = Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR);
++    else if (!box.empty())
++        session = Screenshare::mgr()->getManagedSession(m_resource->client(), PMONITOR, box);
+ 
+     const auto FRAME = PROTO::screencopy->m_frames.emplace_back(
+         makeShared<CScreencopyFrame>(makeShared<CZwlrScreencopyFrameV1>(m_resource->client(), m_resource->version(), frame), session, !!overlayCursor_));
+@@ -46,8 +51,7 @@ void CScreencopyClient::captureOutput(uint32_t frame, int32_t overlayCursor_, wl
+         return;
+     }
+ 
+-    FRAME->m_client = m_self;
+-    FRAME->m_self   = FRAME;
++    FRAME->m_self = FRAME;
+ }
+ 
+ bool CScreencopyClient::good() {
+@@ -65,7 +69,7 @@ CScreencopyFrame::CScreencopyFrame(SP<CZwlrScreencopyFrameV1> resource_, WP<CScr
+     m_resource->setCopyWithDamage([this](CZwlrScreencopyFrameV1* pFrame, wl_resource* res) { shareFrame(pFrame, res, true); });
+ 
+     if (!m_session || !m_session->isActive()) {
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+@@ -74,7 +78,7 @@ CScreencopyFrame::CScreencopyFrame(SP<CZwlrScreencopyFrameV1> resource_, WP<CScr
+     auto formats = m_session->allowedFormats();
+     if (formats.empty()) {
+         LOG(Log::ERR, "No format supported by renderer in screencopy protocol");
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+@@ -85,7 +89,7 @@ CScreencopyFrame::CScreencopyFrame(SP<CZwlrScreencopyFrameV1> resource_, WP<CScr
+ 
+     if (!PSHMINFO) {
+         LOG(Log::ERR, "No pixel format for drm format");
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+@@ -106,16 +110,20 @@ void CScreencopyFrame::shareFrame(CZwlrScreencopyFrameV1* pFrame, wl_resource* b
+         return;
+     }
+ 
+-    if UNLIKELY (m_session.expired() || !m_session->monitor()) {
+-        LOG(Log::ERR, "Session stopped for frame {:x}", (uintptr_t)this);
+-        m_resource->sendFailed();
+-        return;
+-    }
+-
+     if UNLIKELY (m_buffer) {
+         LOG(Log::ERR, "Buffer used in {:x}", (uintptr_t)this);
+         m_resource->error(ZWLR_SCREENCOPY_FRAME_V1_ERROR_ALREADY_USED, "frame already used");
+-        m_resource->sendFailed();
++        fail();
++        return;
++    }
++
++    // a frame that already failed copies nothing
++    if UNLIKELY (m_finished)
++        return;
++
++    if UNLIKELY (m_session.expired() || !m_frame) {
++        LOG(Log::ERR, "Session stopped for frame {:x}", (uintptr_t)this);
++        fail();
+         return;
+     }
+ 
+@@ -123,20 +131,18 @@ void CScreencopyFrame::shareFrame(CZwlrScreencopyFrameV1* pFrame, wl_resource* b
+     if UNLIKELY (!PBUFFERRES || !PBUFFERRES->m_buffer) {
+         LOG(Log::ERR, "Invalid buffer in {:x}", (uintptr_t)this);
+         m_resource->error(ZWLR_SCREENCOPY_FRAME_V1_ERROR_INVALID_BUFFER, "invalid buffer");
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+     const auto& PBUFFER = PBUFFERRES->m_buffer.lock();
+ 
+-    if (!withDamage)
+-        g_pHyprRenderer->damageMonitor(m_session->monitor());
+-
+     auto error = m_frame->share(PBUFFER, {}, [this, withDamage, self = m_self](eScreenshareResult result) {
+-        if (self.expired() || !good())
++        if (self.expired() || !good() || m_finished)
+             return;
+         switch (result) {
+             case RESULT_COPIED: {
++                m_finished = true;
+                 m_resource->sendFlags(sc<zwlrScreencopyFrameV1Flags>(0));
+                 if (withDamage)
+                     m_frame->damage().forEachRect([&](const auto& rect) { m_resource->sendDamage(rect.x1, rect.y1, rect.x2 - rect.x1, rect.y2 - rect.y1); });
+@@ -148,20 +154,22 @@ void CScreencopyFrame::shareFrame(CZwlrScreencopyFrameV1* pFrame, wl_resource* b
+                 break;
+             }
+             case RESULT_NOT_COPIED:
++            case RESULT_BUFFER_CONSTRAINTS:
++            case RESULT_STOPPED:
+                 LOG(Log::ERR, "Frame share failed in {:x}", (uintptr_t)this);
+-                m_resource->sendFailed();
++                fail();
+                 break;
+             case RESULT_TIMESTAMP: m_timestamp = Time::steadyNow(); break;
+         }
+-    });
++    }, withDamage);
+ 
+     switch (error) {
+         case ERROR_NONE: m_buffer = CHLBufferReference(PBUFFER); break;
+         case ERROR_NO_BUFFER: m_resource->error(ZWLR_SCREENCOPY_FRAME_V1_ERROR_INVALID_BUFFER, "invalid buffer"); break;
+         case ERROR_BUFFER_SIZE:
+-        case ERROR_BUFFER_FORMAT: m_resource->sendFailed(); break;
++        case ERROR_BUFFER_FORMAT: fail(); break;
+         case ERROR_UNKNOWN:
+-        case ERROR_STOPPED: m_resource->sendFailed(); break;
++        case ERROR_STOPPED: fail(); break;
+     }
+ }
+ 
+@@ -188,11 +196,19 @@ void CScreencopyProtocol::bindManager(wl_client* client, void* data, uint32_t ve
+     LOG(Log::DEBUG, "Bound client successfully!");
+ }
+ 
++// frames outlive the manager that created them (see zwlr_screencopy_manager_v1.destroy)
+ void CScreencopyProtocol::destroyResource(CScreencopyClient* client) {
+-    std::erase_if(m_frames, [&](const auto& other) { return other->m_client.get() == client; });
+     std::erase_if(m_clients, [&](const auto& other) { return other.get() == client; });
+ }
+ 
+ void CScreencopyProtocol::destroyResource(CScreencopyFrame* frame) {
+     std::erase_if(m_frames, [&](const auto& other) { return other.get() == frame; });
+ }
++
++void CScreencopyFrame::fail() {
++    if (m_finished)
++        return;
++
++    m_finished = true;
++    m_resource->sendFailed();
++}
+diff --git a/src/protocols/Screencopy.hpp b/src/protocols/Screencopy.hpp
+index d0edb6a..a152793 100644
+--- a/src/protocols/Screencopy.hpp
++++ b/src/protocols/Screencopy.hpp
+@@ -41,7 +41,6 @@ class CScreencopyFrame {
+   private:
+     SP<CZwlrScreencopyFrameV1>           m_resource;
+     WP<CScreencopyFrame>                 m_self;
+-    WP<CScreencopyClient>                m_client;
+ 
+     WP<Screenshare::CScreenshareSession> m_session;
+     UP<Screenshare::CScreenshareFrame>   m_frame;
+@@ -51,6 +50,10 @@ class CScreencopyFrame {
+     bool                                 m_overlayCursor = true;
+ 
+     //
++    // ready and failed are terminal: a frame gets one of them, once
++    bool m_finished = false;
++    void fail();
++
+     void shareFrame(CZwlrScreencopyFrameV1* pFrame, wl_resource* buffer, bool withDamage);
+ 
+     friend class CScreencopyProtocol;
+diff --git a/src/protocols/ToplevelExport.cpp b/src/protocols/ToplevelExport.cpp
+index 0707871..e7b69b9 100644
+--- a/src/protocols/ToplevelExport.cpp
++++ b/src/protocols/ToplevelExport.cpp
+@@ -27,13 +27,13 @@ CToplevelExportClient::CToplevelExportClient(SP<CHyprlandToplevelExportManagerV1
+     m_savedClient = m_resource->client();
+ }
+ 
++// The protocol has no session object to stop, so a frame for a window that can't be captured (gone, unmapped, or
++// without a monitor) is created and fails: every request gets one.
+ void CToplevelExportClient::captureToplevel(uint32_t frame, int32_t overlayCursor_, PHLWINDOW handle) {
+-    if UNLIKELY (!handle) {
++    if UNLIKELY (!handle)
+         LOG(Log::ERR, "Couldn't capture (window doesn't exist)");
+-        return;
+-    }
+ 
+-    auto session = Screenshare::mgr()->getManagedSession(m_resource->client(), handle);
++    const auto session = handle ? Screenshare::mgr()->getManagedSession(m_resource->client(), handle) : WP<Screenshare::CScreenshareSession>{};
+ 
+     // create a frame
+     const auto FRAME = PROTO::toplevelExport->m_frames.emplace_back(
+@@ -46,8 +46,7 @@ void CToplevelExportClient::captureToplevel(uint32_t frame, int32_t overlayCurso
+         return;
+     }
+ 
+-    FRAME->m_client = m_self;
+-    FRAME->m_self   = FRAME;
++    FRAME->m_self = FRAME;
+ }
+ 
+ bool CToplevelExportClient::good() {
+@@ -64,7 +63,7 @@ CToplevelExportFrame::CToplevelExportFrame(SP<CHyprlandToplevelExportFrameV1> re
+     m_resource->setCopy([this](CHyprlandToplevelExportFrameV1* pFrame, wl_resource* res, int32_t ignoreDamage) { shareFrame(res, !!ignoreDamage); });
+ 
+     if (!m_session || !m_session->isActive()) {
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+@@ -73,7 +72,7 @@ CToplevelExportFrame::CToplevelExportFrame(SP<CHyprlandToplevelExportFrameV1> re
+     auto formats = m_session->allowedFormats();
+     if (formats.empty()) {
+         LOG(Log::ERR, "No format supported by renderer in toplevel export protocol");
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+@@ -84,7 +83,7 @@ CToplevelExportFrame::CToplevelExportFrame(SP<CHyprlandToplevelExportFrameV1> re
+ 
+     if (!PSHMINFO) {
+         LOG(Log::ERR, "No pixel format for drm format");
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+@@ -107,16 +106,20 @@ void CToplevelExportFrame::shareFrame(wl_resource* buffer, bool ignoreDamage) {
+         return;
+     }
+ 
+-    if UNLIKELY (m_session.expired() || !m_session->monitor()) {
+-        LOG(Log::ERR, "Session stopped for frame {:x}", (uintptr_t)this);
+-        m_resource->sendFailed();
+-        return;
+-    }
+-
+     if UNLIKELY (m_buffer) {
+         LOG(Log::ERR, "Buffer used in {:x}", (uintptr_t)this);
+         m_resource->error(HYPRLAND_TOPLEVEL_EXPORT_FRAME_V1_ERROR_ALREADY_USED, "frame already used");
+-        m_resource->sendFailed();
++        fail();
++        return;
++    }
++
++    // a frame that already failed copies nothing
++    if UNLIKELY (m_finished)
++        return;
++
++    if UNLIKELY (m_session.expired() || !m_frame) {
++        LOG(Log::ERR, "Session stopped for frame {:x}", (uintptr_t)this);
++        fail();
+         return;
+     }
+ 
+@@ -124,20 +127,18 @@ void CToplevelExportFrame::shareFrame(wl_resource* buffer, bool ignoreDamage) {
+     if UNLIKELY (!PBUFFERRES || !PBUFFERRES->m_buffer) {
+         LOG(Log::ERR, "Invalid buffer in {:x}", (uintptr_t)this);
+         m_resource->error(HYPRLAND_TOPLEVEL_EXPORT_FRAME_V1_ERROR_INVALID_BUFFER, "invalid buffer");
+-        m_resource->sendFailed();
++        fail();
+         return;
+     }
+ 
+     const auto& PBUFFER = PBUFFERRES->m_buffer.lock();
+ 
+-    if (ignoreDamage)
+-        g_pHyprRenderer->damageMonitor(m_session->monitor());
+-
+     auto error = m_frame->share(PBUFFER, {}, [this, ignoreDamage, self = m_self](eScreenshareResult result) {
+-        if (self.expired() || !good())
++        if (self.expired() || !good() || m_finished)
+             return;
+         switch (result) {
+             case RESULT_COPIED: {
++                m_finished = true;
+                 m_resource->sendFlags(sc<hyprlandToplevelExportFrameV1Flags>(0));
+                 if (!ignoreDamage)
+                     m_frame->damage().forEachRect([&](const auto& rect) { m_resource->sendDamage(rect.x1, rect.y1, rect.x2 - rect.x1, rect.y2 - rect.y1); });
+@@ -149,20 +150,22 @@ void CToplevelExportFrame::shareFrame(wl_resource* buffer, bool ignoreDamage) {
+                 break;
+             }
+             case RESULT_NOT_COPIED:
++            case RESULT_BUFFER_CONSTRAINTS:
++            case RESULT_STOPPED:
+                 LOG(Log::ERR, "Frame share failed in {:x}", (uintptr_t)this);
+-                m_resource->sendFailed();
++                fail();
+                 break;
+             case RESULT_TIMESTAMP: m_timestamp = Time::steadyNow(); break;
+         }
+-    });
++    }, !ignoreDamage);
+ 
+     switch (error) {
+         case ERROR_NONE: m_buffer = CHLBufferReference(PBUFFER); break;
+         case ERROR_NO_BUFFER: m_resource->error(HYPRLAND_TOPLEVEL_EXPORT_FRAME_V1_ERROR_INVALID_BUFFER, "invalid buffer"); break;
+         case ERROR_BUFFER_SIZE:
+-        case ERROR_BUFFER_FORMAT: m_resource->sendFailed(); break;
++        case ERROR_BUFFER_FORMAT: fail(); break;
+         case ERROR_UNKNOWN:
+-        case ERROR_STOPPED: m_resource->sendFailed(); break;
++        case ERROR_STOPPED: fail(); break;
+     }
+ }
+ 
+@@ -185,11 +188,19 @@ void CToplevelExportProtocol::bindManager(wl_client* client, void* data, uint32_
+     LOG(Log::DEBUG, "Bound client successfully!");
+ }
+ 
++// frames outlive the manager that created them (see hyprland_toplevel_export_manager_v1.destroy)
+ void CToplevelExportProtocol::destroyResource(CToplevelExportClient* client) {
+-    std::erase_if(m_frames, [&](const auto& other) { return other->m_client.get() == client; });
+     std::erase_if(m_clients, [&](const auto& other) { return other.get() == client; });
+ }
+ 
+ void CToplevelExportProtocol::destroyResource(CToplevelExportFrame* frame) {
+     std::erase_if(m_frames, [&](const auto& other) { return other.get() == frame; });
+ }
++
++void CToplevelExportFrame::fail() {
++    if (m_finished)
++        return;
++
++    m_finished = true;
++    m_resource->sendFailed();
++}
+diff --git a/src/protocols/ToplevelExport.hpp b/src/protocols/ToplevelExport.hpp
+index b1e614b..22bdcbe 100644
+--- a/src/protocols/ToplevelExport.hpp
++++ b/src/protocols/ToplevelExport.hpp
+@@ -40,7 +40,6 @@ class CToplevelExportFrame {
+   private:
+     SP<CHyprlandToplevelExportFrameV1>   m_resource;
+     WP<CToplevelExportFrame>             m_self;
+-    WP<CToplevelExportClient>            m_client;
+ 
+     WP<Screenshare::CScreenshareSession> m_session;
+     UP<Screenshare::CScreenshareFrame>   m_frame;
+@@ -49,6 +48,10 @@ class CToplevelExportFrame {
+     Time::steady_tp                      m_timestamp;
+ 
+     //
++    // ready and failed are terminal: a frame gets one of them, once
++    bool m_finished = false;
++    void fail();
++
+     void shareFrame(wl_resource* buffer, bool ignoreDamage);
+ 
+     friend class CToplevelExportProtocol;
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index 5286a93..216b9d2 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -680,7 +680,7 @@ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONI
+ 
+     CSurfacePassElement::SRenderData renderdata = {pMonitor, time};
+     renderdata.workspacePresentation            = presentation;
+-    const auto REALSIZE                         = pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
++    const auto REALSIZE                         = presentation.size.value_or(pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT));
+     CBox       textureBox                       = {REALPOS.x, REALPOS.y, std::max(REALSIZE.x, 5.0), std::max(REALSIZE.y, 5.0)};
+ 
+     renderdata.pos.x = textureBox.x;
+diff --git a/src/render/WindowRenderPresentation.hpp b/src/render/WindowRenderPresentation.hpp
+index 33863ca..eba8c62 100644
+--- a/src/render/WindowRenderPresentation.hpp
++++ b/src/render/WindowRenderPresentation.hpp
+@@ -2,6 +2,7 @@
+ 
+ #include <hyprutils/math/Vector2D.hpp>
+ #include <cstdint>
++#include <optional>
+ 
+ namespace Render {
+     enum class eSceneMode : uint8_t;
+@@ -14,6 +15,8 @@ namespace Render {
+         bool                      workspaceOffsetAnimating = false;
+         bool                      alphaVisible             = true;
+         bool                      workspaceScene           = false;
++        // logical size to draw the window at instead of its current (animated) size, e.g. a capture buffer's size
++        std::optional<Hyprutils::Math::Vector2D> size;
+ 
+         bool                      operator==(const SWindowRenderPresentation&) const = default;
+     };
+diff --git a/src/render/pass/SurfacePassElement.cpp b/src/render/pass/SurfacePassElement.cpp
+index a67f1e5..730b420 100644
+--- a/src/render/pass/SurfacePassElement.cpp
++++ b/src/render/pass/SurfacePassElement.cpp
+@@ -35,16 +35,16 @@ CBox CSurfacePassElement::getTexBox() {
+ 
+         // center the surface if it's smaller than the viewport we assign it
+         if (PSURFACE && !PSURFACE->m_fillIgnoreSmall && PSURFACE->small() /* guarantees PWINDOW */) {
+-            const auto CORRECT  = PSURFACE->correctSmallVec();
+-            const auto SIZE     = PSURFACE->resource()->m_current.size;
+-            const auto REPORTED = PWINDOW->backend().reportedSize();
++            const auto DRAWNSIZE = m_data.workspacePresentation.size.value_or(PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT));
++            const auto CORRECT   = PSURFACE->correctSmallVec(DRAWNSIZE);
++            const auto SIZE      = PSURFACE->resource()->m_current.size;
++            const auto REPORTED  = PWINDOW->backend().reportedSize();
+ 
+             if (!INTERACTIVERESIZEINPROGRESS) {
+                 windowBox.translate(CORRECT);
+ 
+-                const auto REALSIZE = PWINDOW->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
+-                windowBox.width     = SIZE.x * (REALSIZE.x / REPORTED.x);
+-                windowBox.height    = SIZE.y * (REALSIZE.y / REPORTED.y);
++                windowBox.width  = SIZE.x * (DRAWNSIZE.x / REPORTED.x);
++                windowBox.height = SIZE.y * (DRAWNSIZE.y / REPORTED.y);
+             } else {
+                 windowBox.width  = SIZE.x;
+                 windowBox.height = SIZE.y;
+@@ -60,7 +60,7 @@ CBox CSurfacePassElement::getTexBox() {
+             // adjust subsurfaces to the window
+             const auto REPORTED = m_data.pWindow->backend().reportedSize();
+             if (REPORTED.x != 0 && REPORTED.y != 0) {
+-                const auto REALSIZE = m_data.pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT);
++                const auto REALSIZE = m_data.workspacePresentation.size.value_or(m_data.pWindow->size(Desktop::View::IGeometric::GEOMETRIC_CURRENT));
+                 windowBox.width     = (windowBox.width / REPORTED.x) * REALSIZE.x;
+                 windowBox.height    = (windowBox.height / REPORTED.y) * REALSIZE.y;
+             }
