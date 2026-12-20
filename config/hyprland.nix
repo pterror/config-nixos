@@ -158,8 +158,9 @@ let
     hl.bind(key, hl.dsp.global(shortcut))
   end
 
+  -- Hyprland draws pinned floating windows above fullscreen and special workspaces.
   local screenshot = hl.dsp.exec_cmd(${builtins.toJSON screenshot}, {
-    float = true, monitor = "DP-3", move = { -1920, 0 }, size = { 5760, 1080 }, no_anim = true,
+    float = true, pin = true, monitor = "DP-3", move = { -1920, 0 }, size = { 5760, 1080 }, no_anim = true,
   })
   hl.bind("Print", screenshot)
   hl.bind(mod .. " + SHIFT + S", screenshot)
