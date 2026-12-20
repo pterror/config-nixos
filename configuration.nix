@@ -93,6 +93,7 @@ in
 
   nix.settings = {
     cores = 12;
+    auto-optimise-store = true;
     substituters = [
       "https://nix-community.cachix.org"
       "https://ai.cachix.org"
