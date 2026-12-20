@@ -286,6 +286,18 @@ in
       # rgb-range: the kernel's "Broadcast RGB" Automatic sends limited range for
       # CTA-861 modes, which full-range-only HDMI monitors show washed out, and
       # Hyprland has no way to override it.
+      #
+      # window-composited: a window counts as drawn only while an enabled,
+      # DPMS-on monitor draws it (shown there, mapped, not a hidden or
+      # swallowed tab, not fully transparent) and no session lock hides it;
+      # monitor rendering selects windows by that same test. render_unfocused,
+      # FIFO release and window capture give frames to the windows that aren't
+      # drawn. A window counts as shown in the layout (popup and subsurface
+      # input, the unmap snapshot) when it is pinned or its own workspace is
+      # visible, force-rendered or animating in or out. Offscreen renders
+      # release the client buffers they sampled once their GPU work completes.
+      # Window capture renders the window regardless of presentation: every
+      # live popup, at full alpha, whether or not it accepts input.
       package =
         (pkgs.hyprland.override {
           aquamarine = pkgs.aquamarine.overrideAttrs (old: {
@@ -297,6 +309,7 @@ in
               ./patches/hyprland-special-overdraw.patch
               ./patches/hyprland-tablet-pad-focus.patch
               ./patches/hyprland-rgb-range.patch
+              ./patches/hyprland-window-composited.patch
             ];
           });
     };

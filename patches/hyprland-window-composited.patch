@@ -1,0 +1,355 @@
+diff --git a/src/desktop/view/GlobalViewMethods.cpp b/src/desktop/view/GlobalViewMethods.cpp
+index b418c17..4db584e 100644
+--- a/src/desktop/view/GlobalViewMethods.cpp
++++ b/src/desktop/view/GlobalViewMethods.cpp
+@@ -100,3 +100,21 @@ std::vector<SP<IView>> View::getViewsForWorkspace(PHLWORKSPACE ws) {
+ 
+     return views;
+ }
++
++PHLWINDOW View::owningWindow(const SP<IView>& view) {
++    if (!view)
++        return nullptr;
++
++    switch (view->type()) {
++        case VIEW_TYPE_WINDOW: return CWindow::fromView(view);
++        case VIEW_TYPE_SUBSURFACE: {
++            const auto SUBSURFACE = CSubsurface::fromView(view);
++            return SUBSURFACE ? SUBSURFACE->windowOwner() : nullptr;
++        }
++        case VIEW_TYPE_POPUP: {
++            const auto POPUP = CPopup::fromView(view);
++            return POPUP ? POPUP->windowOwner() : nullptr;
++        }
++        default: return nullptr;
++    }
++}
+diff --git a/src/desktop/view/GlobalViewMethods.hpp b/src/desktop/view/GlobalViewMethods.hpp
+index a8a69ff..cdb8a36 100644
+--- a/src/desktop/view/GlobalViewMethods.hpp
++++ b/src/desktop/view/GlobalViewMethods.hpp
+@@ -8,4 +8,7 @@
+ 
+ namespace Desktop::View {
+     std::vector<SP<IView>> getViewsForWorkspace(PHLWORKSPACE ws);
++
++    // the window a view belongs to: the window itself, or the window owning a subsurface or popup
++    PHLWINDOW              owningWindow(const SP<IView>& view);
+ };
+diff --git a/src/desktop/view/Subsurface.cpp b/src/desktop/view/Subsurface.cpp
+index 649b0ac..fa9789a 100644
+--- a/src/desktop/view/Subsurface.cpp
++++ b/src/desktop/view/Subsurface.cpp
+@@ -406,3 +406,10 @@ bool CSubsurface::cantLockCursor() const {
+ 
+     return false;
+ }
++
++PHLWINDOW CSubsurface::windowOwner() const {
++    if (const auto WINDOW = m_windowParent.lock())
++        return WINDOW;
++
++    return m_popupParent ? m_popupParent->windowOwner() : nullptr;
++}
+diff --git a/src/desktop/view/Subsurface.hpp b/src/desktop/view/Subsurface.hpp
+index 6940696..9d12091 100644
+--- a/src/desktop/view/Subsurface.hpp
++++ b/src/desktop/view/Subsurface.hpp
+@@ -53,6 +53,9 @@ namespace Desktop::View {
+ 
+         void                           recheckDamageForSubsurfaces(int depth = 0);
+ 
++        // the window this subsurface belongs to, directly or through a popup; null for layer surfaces
++        PHLWINDOW                      windowOwner() const;
++
+         WP<Desktop::View::CSubsurface> m_self;
+ 
+       private:
+diff --git a/src/protocols/CommitTiming.cpp b/src/protocols/CommitTiming.cpp
+index 65d90da..e71b1cf 100644
+--- a/src/protocols/CommitTiming.cpp
++++ b/src/protocols/CommitTiming.cpp
+@@ -186,3 +186,8 @@ void CCommitTimingProtocol::destroyResource(CCommitTimingManagerResource* res) {
+ void CCommitTimingProtocol::destroyResource(CCommitTimerResource* res) {
+     std::erase_if(m_timers, [&](const auto& other) { return other.get() == res; });
+ }
++
++void CCommitTimingProtocol::onConsumedOffscreen(SP<CWLSurfaceResource> surface, const Time::steady_tp& when) {
++    if (surface && surface->m_commitTimer)
++        surface->m_commitTimer->releaseDueStates(when);
++}
+diff --git a/src/protocols/CommitTiming.hpp b/src/protocols/CommitTiming.hpp
+index 9fe1790..aceef31 100644
+--- a/src/protocols/CommitTiming.hpp
++++ b/src/protocols/CommitTiming.hpp
+@@ -52,6 +52,9 @@ class CCommitTimingProtocol : public IWaylandProtocol {
+ 
+     virtual void bindManager(wl_client* client, void* data, uint32_t ver, uint32_t id);
+ 
++    // the surface's current content was consumed without a monitor presenting it: release states due by then
++    void         onConsumedOffscreen(SP<CWLSurfaceResource> surface, const Time::steady_tp& when);
++
+   private:
+     void destroyResource(CCommitTimingManagerResource* resource);
+     void destroyResource(CCommitTimerResource* resource);
+diff --git a/src/protocols/Fifo.cpp b/src/protocols/Fifo.cpp
+index dfda0ef..fac76c7 100644
+--- a/src/protocols/Fifo.cpp
++++ b/src/protocols/Fifo.cpp
+@@ -1,4 +1,5 @@
+ #include "Fifo.hpp"
++#include "../desktop/view/GlobalViewMethods.hpp"
+ #include "Compositor.hpp"
+ #include "core/Compositor.hpp"
+ #include "core/Subcompositor.hpp"
+@@ -89,12 +90,10 @@ CFifoResource::CFifoResource(UP<CWpFifoV1>&& resource_, SP<CWLSurfaceResource> s
+                 if (!shouldLock && m_surface->m_hlSurface) {
+                     const auto& view = m_surface->m_hlSurface->view();
+                     if (view) {
+-                        const auto& window        = view->type() == Desktop::View::VIEW_TYPE_WINDOW ? dynamicPointerCast<Desktop::View::CWindow>(view) : nullptr;
++                        const auto  window        = Desktop::View::owningWindow(view);
+                         const auto  alphaModifier = dynamicPointerCast<Desktop::View::IAlphaModifiable>(view);
+                         const bool  isVisible     = (view->mapped() && view->acceptsInput() && (!alphaModifier || alphaModifier->alphaNonZero()) && //
+-                                                     (!window || std::ranges::any_of(State::monitorState()->monitors(), [window](const auto& mon) {
+-                                                    return g_pHyprRenderer->shouldRenderWindow(window, mon);
+-                                                     })));
++                                                     (!window || g_pHyprRenderer->windowIsComposited(window)));
+                         if (isVisible)
+                             shouldLock = true;
+                         else if (*PINVIS == 2) // never
+@@ -262,3 +261,8 @@ void CFifoProtocol::onMonitorPresent(PHLMONITOR m) {
+         }
+     }
+ }
++
++void CFifoProtocol::onConsumedOffscreen(SP<CWLSurfaceResource> surface) {
++    if (surface && surface->m_fifo)
++        surface->m_fifo->presented();
++}
+diff --git a/src/protocols/Fifo.hpp b/src/protocols/Fifo.hpp
+index cc0afd9..20f0d06 100644
+--- a/src/protocols/Fifo.hpp
++++ b/src/protocols/Fifo.hpp
+@@ -49,6 +49,9 @@ class CFifoProtocol : public IWaylandProtocol {
+ 
+     virtual void bindManager(wl_client* client, void* data, uint32_t ver, uint32_t id);
+ 
++    // the surface's current content was consumed without a monitor presenting it: release its barrier as a presentation would
++    void         onConsumedOffscreen(SP<CWLSurfaceResource> surface);
++
+   private:
+     void destroyResource(CFifoManagerResource* resource);
+     void destroyResource(CFifoResource* resource);
+diff --git a/src/render/GLRenderer.cpp b/src/render/GLRenderer.cpp
+index 17d8c38..cf3b135 100644
+--- a/src/render/GLRenderer.cpp
++++ b/src/render/GLRenderer.cpp
+@@ -138,17 +138,23 @@ SRenderResult CHyprGLRenderer::endRender(const std::function<void()>& renderingD
+     if (mode == RENDER_MODE_NORMAL)
+         PMONITOR->m_output->state->setBuffer(m_context.m_currentBuffer);
+ 
+-    // All draws use the same EGL context, so this submission also covers earlier
+-    // snapshots and aborted draws. Detach their locks before resetting the session.
++    // All draws use the same EGL context, so this submission also covers earlier aborted draws.
++    // Detach their locks before resetting the session. Fake (offscreen) renders release theirs too:
++    // nothing guarantees another submission soon, e.g. capture of a window no monitor draws.
+     mergeSurfaceBufferUses(m_pendingBufferUses, m_context.m_usedAsyncBuffers);
+-    auto completedBuffers = mode == RENDER_MODE_FULL_FAKE ? std::vector<SSurfaceBufferUse>{} : std::exchange(m_pendingBufferUses, {});
++    auto completedBuffers = std::exchange(m_pendingBufferUses, {});
+ 
+     // Callbacks may begin another render. Release this session before invoking them.
+     finishRender();
+     finished = true;
+ 
+-    if (mode == RENDER_MODE_FULL_FAKE)
++    // a fake render's output is read only by later GL work in this context, so unless it sampled client buffers
++    // there is nothing to synchronize
++    if (mode == RENDER_MODE_FULL_FAKE && completedBuffers.empty()) {
++        if (renderingDoneCallback)
++            renderingDoneCallback();
+         return result;
++    }
+ 
+     if (!explicitSyncSupported()) {
+         LOG(Log::TRACE, "renderer: Explicit sync unsupported, falling back to implicit in endRender");
+diff --git a/src/render/Renderer.cpp b/src/render/Renderer.cpp
+index 079c2fa..5286a93 100644
+--- a/src/render/Renderer.cpp
++++ b/src/render/Renderer.cpp
+@@ -42,6 +42,9 @@
+ #include "../helpers/MainLoopExecutor.hpp"
+ #include "../output/Monitor.hpp"
+ #include "../output/OutputCommitCoordinator.hpp"
++#include "../protocols/Fifo.hpp"
++#include "../protocols/CommitTiming.hpp"
++#include "../desktop/view/Popup.hpp"
+ #include "../state/MonitorState.hpp"
+ #include "../state/WorkspaceState.hpp"
+ #include "macros.hpp"
+@@ -194,21 +197,17 @@ IHyprRenderer::IHyprRenderer() {
+                 return;
+ 
+             bool dirty = false;
+-            for (auto& w : m_renderUnfocused) {
++            // releasing a window applies its queued commits, whose rule updates may add to m_renderUnfocused
++            for (const auto WINDOWS = m_renderUnfocused; const auto& w : WINDOWS) {
+                 if (!w) {
+                     dirty = true;
+                     continue;
+                 }
+ 
+-                if (!w->wlSurface() || !w->wlSurface()->resource() || shouldRenderWindow(w.lock()))
++                if (windowIsComposited(w.lock()))
+                     continue;
+ 
+-                w->wlSurface()->resource()->breadthfirst(
+-                    [](SP<CWLSurfaceResource> surf, const Vector2D& offset, void* data) {
+-                        surf->m_stateQueue.unlockFirst(LOCK_REASON_FENCE | LOCK_REASON_FIFO | LOCK_REASON_TIMER);
+-                        surf->presentFeedback(Time::steadyNow(), Desktop::focusState()->monitor(), true);
+-                    },
+-                    nullptr);
++                presentWindowOffscreen(w.lock());
+             }
+ 
+             if (dirty)
+@@ -311,15 +310,54 @@ bool IHyprRenderer::shouldRenderWindow(PHLWINDOW pWindow) {
+     if (PWORKSPACE && PWORKSPACE->visible())
+         return true;
+ 
+-    for (auto const& m : State::monitorState()->monitors()) {
+-        if (PWORKSPACE && PWORKSPACE->m_monitor == m && (PWORKSPACE->m_renderOffset->isBeingAnimated() || PWORKSPACE->m_alpha->isBeingAnimated()))
+-            return true;
++    // a hidden workspace is still drawn while it animates in or out on its monitor
++    return PWORKSPACE->m_monitor && (PWORKSPACE->m_renderOffset->isBeingAnimated() || PWORKSPACE->m_alpha->isBeingAnimated());
++}
+ 
+-        if (m->m_activeSpecialWorkspace && pWindow->onSpecialWorkspace())
+-            return true;
+-    }
++bool IHyprRenderer::sessionLockHidesClients() {
++    static auto PSESSIONLOCKXRAY = CConfigValue<Config::INTEGER>("misc:session_lock_xray");
+ 
+-    return false;
++    if (!g_pSessionLockManager->isSessionLocked() || *PSESSIONLOCKXRAY)
++        return false;
++
++    // We stop to render workspaces as soon as the lockscreen was sent the "locked" or "finished" (aka denied) event.
++    // In addition we make sure to stop rendering workspaces after misc:lockdead_screen_delay has passed.
++    return g_pSessionLockManager->shallConsiderLockMissing() || g_pSessionLockManager->clientLocked() || g_pSessionLockManager->clientDenied();
++}
++
++bool IHyprRenderer::windowIsComposited(PHLWINDOW pWindow) {
++    if (sessionLockHidesClients())
++        return false;
++
++    return std::ranges::any_of(State::monitorState()->monitors(), [&](const auto& m) { return m->m_enabled && m->m_dpmsStatus && monitorDrawsWindow(pWindow, m); });
++}
++
++bool IHyprRenderer::monitorDrawsWindow(PHLWINDOW pWindow, PHLMONITOR pMonitor) {
++    return pWindow->mapped() && !pWindow->isHidden() && shouldRenderWindow(pWindow, pMonitor) && pWindow->presentation().renderPresentation(eSceneMode::MONITOR).alphaVisible;
++}
++
++void IHyprRenderer::presentWindowOffscreen(PHLWINDOW pWindow) {
++    const auto NOW     = Time::steadyNow();
++    const auto CONSUME = [NOW](SP<CWLSurfaceResource> surf, const Vector2D& offset, void* data) {
++        surf->presentFeedback(NOW, Desktop::focusState()->monitor(), true);
++        if (PROTO::fifo)
++            PROTO::fifo->onConsumedOffscreen(surf);
++        if (PROTO::commitTiming)
++            PROTO::commitTiming->onConsumedOffscreen(surf, NOW);
++    };
++
++    if (pWindow->wlSurface() && pWindow->wlSurface()->resource())
++        pWindow->wlSurface()->resource()->breadthfirst(CONSUME, nullptr);
++
++    if (pWindow->backend().isX11() || !pWindow->popupHead())
++        return;
++
++    pWindow->popupHead()->breadthfirst(
++        [&CONSUME](WP<Desktop::View::CPopup> popup, void*) {
++            if (popup && popup->mapped() && popup->wlSurface() && popup->wlSurface()->resource())
++                popup->wlSurface()->resource()->breadthfirst(CONSUME, nullptr);
++        },
++        nullptr);
+ }
+ 
+ bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
+@@ -334,7 +372,7 @@ bool IHyprRenderer::shouldRenderMonitor(PHLMONITOR monitor) {
+ 
+ bool IHyprRenderer::shouldRenderWindowInScene(PHLWINDOW window, PHLMONITOR monitor, PHLWORKSPACE workspace, eSceneMode mode) {
+     if (mode == eSceneMode::MONITOR)
+-        return sceneSelectsWindow(mode, {.monitorVisible = shouldRenderWindow(window, monitor)});
++        return sceneSelectsWindow(mode, {.monitorVisible = monitorDrawsWindow(window, monitor)});
+ 
+     return sceneSelectsWindow(mode,
+                               {
+@@ -858,15 +896,18 @@ void IHyprRenderer::renderWindow(CRenderContext& ctx, PHLWINDOW pWindow, PHLMONI
+             renderdata.surfaceCounter  = 0;
+             const auto PARENTFADEALPHA = renderdata.fadeAlpha;
+ 
++            // A standalone render (window capture) draws what the window is, not how it is presented: every live popup,
++            // at full alpha, whether or not it can take input (which depends on where the window is shown) or is fading.
+             pWindow->popupHead()->breadthfirst(
+-                [this, &ctx, &renderdata, PARENTFADEALPHA](WP<Desktop::View::CPopup> popup, void* data) {
+-                    if (!shouldRenderPopup(popup, renderdata.workspacePresentation.workspaceScene))
++                [this, &ctx, &renderdata, PARENTFADEALPHA, standalone](WP<Desktop::View::CPopup> popup, void* data) {
++                    const bool LIVE = popup && popup->mapped() && popup->resource() && !popup->inert();
++                    if (standalone ? !LIVE : !shouldRenderPopup(popup, renderdata.workspacePresentation.workspaceScene))
+                         return;
+ 
+                     const auto     pos    = popup->coordsRelativeToParent();
+                     const Vector2D oldPos = renderdata.pos;
+                     renderdata.pos += pos;
+-                    renderdata.fadeAlpha = PARENTFADEALPHA * popup->alpha()[POPUP_ALPHA_FADE]->value();
++                    renderdata.fadeAlpha = standalone ? PARENTFADEALPHA : PARENTFADEALPHA * popup->alpha()[POPUP_ALPHA_FADE]->value();
+ 
+                     popup->wlSurface()->resource()->breadthfirst(
+                         [this, &ctx, &renderdata](SP<CWLSurfaceResource> s, const Vector2D& offset, void* data) {
+@@ -1207,8 +1248,7 @@ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR
+ 
+ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR pMonitor, PHLWORKSPACE pWorkspace, const Time::steady_tp& time, eSceneMode mode,
+                                                  const Vector2D& translate, const float& scale) {
+-    static auto PXPMODE          = CConfigValue<Config::INTEGER>("render:xp_mode");
+-    static auto PSESSIONLOCKXRAY = CConfigValue<Config::INTEGER>("misc:session_lock_xray");
++    static auto PXPMODE = CConfigValue<Config::INTEGER>("render:xp_mode");
+ 
+     if UNLIKELY (!pMonitor)
+         return;
+@@ -1216,12 +1256,8 @@ void IHyprRenderer::renderAllClientsForWorkspace(CRenderContext& ctx, PHLMONITOR
+     if (mode != eSceneMode::MONITOR && !pWorkspace)
+         return;
+ 
+-    if UNLIKELY (g_pSessionLockManager->isSessionLocked() && !*PSESSIONLOCKXRAY) {
+-        // We stop to render workspaces as soon as the lockscreen was sent the "locked" or "finished" (aka denied) event.
+-        // In addition we make sure to stop rendering workspaces after misc:lockdead_screen_delay has passed.
+-        if (g_pSessionLockManager->shallConsiderLockMissing() || g_pSessionLockManager->clientLocked() || g_pSessionLockManager->clientDenied())
+-            return;
+-    }
++    if UNLIKELY (sessionLockHidesClients())
++        return;
+ 
+     SRenderModifData RENDERMODIFDATA;
+     if (translate != Vector2D{0, 0})
+diff --git a/src/render/Renderer.hpp b/src/render/Renderer.hpp
+index a5307fa..25a4b18 100644
+--- a/src/render/Renderer.hpp
++++ b/src/render/Renderer.hpp
+@@ -101,7 +101,18 @@ namespace Render {
+         void                            damageMonitor(PHLMONITOR);
+         void                            damageMirrorsWith(PHLMONITOR, const CRegion&);
+         bool                            shouldRenderWindow(PHLWINDOW, PHLMONITOR);
++        // the monitor draws the window in its own frame: shown on it, mapped, not hidden (group tab, swallowed) and not fully transparent
++        bool                            monitorDrawsWindow(PHLWINDOW, PHLMONITOR);
++        // the window is shown in the layout (pinned, its workspace visible or force-rendered, or that workspace animating in
++        // or out on its monitor), whether or not a monitor is composing it
+         bool                            shouldRenderWindow(PHLWINDOW);
++        // the session lock covers every monitor, so no client window is drawn
++        bool                            sessionLockHidesClients();
++        // some enabled, powered-on monitor composes the window, so that monitor delivers its frame feedback
++        bool                            windowIsComposited(PHLWINDOW);
++        // the window's current frame was consumed without being composed: across its whole surface tree, report the
++        // frame as discarded and release what a presentation at this moment would (FIFO barriers, due commit-timing targets)
++        void                            presentWindowOffscreen(PHLWINDOW);
+         bool                            shouldRenderMonitor(PHLMONITOR);
+         void                            ensureCursorRenderingMode();
+         bool                            shouldRenderCursor();
