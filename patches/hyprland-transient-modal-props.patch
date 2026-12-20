@@ -1,0 +1,899 @@
+diff --git a/src/config/lua/objects/LuaWindow.cpp b/src/config/lua/objects/LuaWindow.cpp
+index 93ee87d..697fb2f 100644
+--- a/src/config/lua/objects/LuaWindow.cpp
++++ b/src/config/lua/objects/LuaWindow.cpp
+@@ -118,6 +118,12 @@ static int windowIndex(lua_State* L) {
+         lua_pushinteger(L, sc<lua_Integer>(w->backend().pid()));
+     else if (key == "xwayland")
+         lua_pushboolean(L, w->backend().isX11());
++    else if (key == "modal")
++        lua_pushboolean(L, w->backend().traits().modal);
++    else if (key == "transient")
++        lua_pushboolean(L, w->backend().traits().transient);
++    else if (key == "dialog")
++        lua_pushboolean(L, w->backend().traits().dialog);
+     else if (key == "pinned")
+         lua_pushboolean(L, sc<bool>(w->m_state & Desktop::View::WINDOW_STATE_PINNED));
+     else if (key == "pin_fullscreened")
+diff --git a/src/desktop/rule/Rule.cpp b/src/desktop/rule/Rule.cpp
+index bb40771..838d9c2 100644
+--- a/src/desktop/rule/Rule.cpp
++++ b/src/desktop/rule/Rule.cpp
+@@ -36,6 +36,8 @@ constexpr auto MATCH_PROP_STRINGS =
+         {RULE_PROP_FOCUS, "focus"},                                        //
+         {RULE_PROP_GROUP, "group"},                                        //
+         {RULE_PROP_MODAL, "modal"},                                        //
++        {RULE_PROP_TRANSIENT, "transient"},                                //
++        {RULE_PROP_DIALOG, "dialog"},                                      //
+         {RULE_PROP_FULLSCREENSTATE_INTERNAL, "fullscreen_state_internal"}, //
+         {RULE_PROP_FULLSCREENSTATE_CLIENT, "fullscreen_state_client"},     //
+         {RULE_PROP_ON_WORKSPACE, "workspace"},                             //
+@@ -61,6 +63,8 @@ constexpr auto RULE_ENGINES =
+         {RULE_PROP_FOCUS, RULE_MATCH_ENGINE_BOOL},                   //
+         {RULE_PROP_GROUP, RULE_MATCH_ENGINE_BOOL},                   //
+         {RULE_PROP_MODAL, RULE_MATCH_ENGINE_BOOL},                   //
++        {RULE_PROP_TRANSIENT, RULE_MATCH_ENGINE_BOOL},               //
++        {RULE_PROP_DIALOG, RULE_MATCH_ENGINE_BOOL},                  //
+         {RULE_PROP_FULLSCREENSTATE_INTERNAL, RULE_MATCH_ENGINE_INT}, //
+         {RULE_PROP_FULLSCREENSTATE_CLIENT, RULE_MATCH_ENGINE_INT},   //
+         {RULE_PROP_ON_WORKSPACE, RULE_MATCH_ENGINE_WORKSPACE},       //
+diff --git a/src/desktop/rule/Rule.hpp b/src/desktop/rule/Rule.hpp
+index f5fcece..acb1d55 100644
+--- a/src/desktop/rule/Rule.hpp
++++ b/src/desktop/rule/Rule.hpp
+@@ -32,6 +32,8 @@ namespace Desktop::Rule {
+         RULE_PROP_NAMESPACE                = (1 << 17),
+         RULE_PROP_EXEC_TOKEN               = (1 << 18),
+         RULE_PROP_EXEC_PID                 = (1 << 19),
++        RULE_PROP_TRANSIENT                = (1 << 20),
++        RULE_PROP_DIALOG                   = (1 << 21),
+ 
+         RULE_PROP_ALL = std::numeric_limits<std::underlying_type_t<eRuleProperty>>::max(),
+     };
+diff --git a/src/desktop/rule/windowRule/WindowRule.cpp b/src/desktop/rule/windowRule/WindowRule.cpp
+index 805d407..04fae11 100644
+--- a/src/desktop/rule/windowRule/WindowRule.cpp
++++ b/src/desktop/rule/windowRule/WindowRule.cpp
+@@ -440,6 +440,14 @@ bool CWindowRule::matches(PHLWINDOW w, bool allowEnvLookup) {
+                 if (!engine->match(w->backend().traits().modal))
+                     return false;
+                 break;
++            case RULE_PROP_TRANSIENT:
++                if (!engine->match(w->backend().traits().transient))
++                    return false;
++                break;
++            case RULE_PROP_DIALOG:
++                if (!engine->match(w->backend().traits().dialog))
++                    return false;
++                break;
+             case RULE_PROP_FULLSCREENSTATE_INTERNAL:
+                 // FS states of a group are owned by the current window of the group
+                 if (!engine->match(Fullscreen::controller()->getFullscreenModes(w->grouping().group() ? w->grouping().group()->current() : w).internal))
+diff --git a/src/desktop/view/window/WaylandBackend.cpp b/src/desktop/view/window/WaylandBackend.cpp
+index ab58a48..e40321e 100644
+--- a/src/desktop/view/window/WaylandBackend.cpp
++++ b/src/desktop/view/window/WaylandBackend.cpp
+@@ -34,7 +34,8 @@ static SBackendTraits traitsFrom(const SP<CXDGToplevelResource>& toplevel) {
+     return {
+         .modal         = toplevel->m_dialog && toplevel->m_dialog->modal,
+         .hasModalChild = toplevel->anyChildModal(),
+-        .transient     = !!toplevel->m_parent,
++        .transient     = toplevel->m_declaredParent,
++        .dialog        = !toplevel->m_dialog.expired(),
+         .suggestsFloat = toplevel->m_parent || FIXED_SIZE,
+     };
+ }
+@@ -75,7 +76,7 @@ static bool metadataEqual(const SBackendMetadata& lhs, const SBackendMetadata& r
+ }
+ 
+ static bool traitsEqual(const SBackendTraits& lhs, const SBackendTraits& rhs) {
+-    return lhs.overrideRedirect == rhs.overrideRedirect && lhs.modal == rhs.modal && lhs.hasModalChild == rhs.hasModalChild && lhs.transient == rhs.transient &&
++    return lhs.overrideRedirect == rhs.overrideRedirect && lhs.modal == rhs.modal && lhs.hasModalChild == rhs.hasModalChild && lhs.transient == rhs.transient && lhs.dialog == rhs.dialog &&
+         lhs.wantsFocus == rhs.wantsFocus && lhs.suggestsFloat == rhs.suggestsFloat && lhs.suggestsNoInitialFocus == rhs.suggestsNoInitialFocus &&
+         lhs.preventsFocus == rhs.preventsFocus && lhs.suggestsNoBorder == rhs.suggestsNoBorder && lhs.fullscreen == rhs.fullscreen;
+ }
+@@ -164,6 +165,7 @@ CWaylandBackend::CWaylandBackend(SP<CXDGSurfaceResource> resource) : m_resource(
+     const auto TOPLEVEL = resource->m_toplevel.lock();
+     if (TOPLEVEL) {
+         m_listeners.metadata   = TOPLEVEL->m_events.metadataChanged.listen([this] { updateMetadata(true); });
++        m_listeners.traits     = TOPLEVEL->m_events.traitsChanged.listen([this] { updateTraits(true); });
+         m_listeners.state      = TOPLEVEL->m_events.stateChanged.listen([this] {
+             const auto RESOURCE = m_resource.lock();
+             const auto TOPLEVEL = RESOURCE ? RESOURCE->m_toplevel.lock() : nullptr;
+diff --git a/src/desktop/view/window/WaylandBackend.hpp b/src/desktop/view/window/WaylandBackend.hpp
+index ee0c966..d04ef67 100644
+--- a/src/desktop/view/window/WaylandBackend.hpp
++++ b/src/desktop/view/window/WaylandBackend.hpp
+@@ -78,6 +78,7 @@ namespace Desktop::View {
+             CHyprSignalListener destroy;
+             CHyprSignalListener ack;
+             CHyprSignalListener metadata;
++            CHyprSignalListener traits;
+             CHyprSignalListener state;
+             CHyprSignalListener sizeLimits;
+             CHyprSignalListener move;
+diff --git a/src/desktop/view/window/Window.cpp b/src/desktop/view/window/Window.cpp
+index cc43dcf..b60965c 100644
+--- a/src/desktop/view/window/Window.cpp
++++ b/src/desktop/view/window/Window.cpp
+@@ -140,6 +140,7 @@ void CWindow::attachBackendListeners() {
+     m_backendListeners.destroy           = m_backend->m_events.destroy.listen([this] { destroyWindow(); });
+     m_backendListeners.surfaceChanged    = m_backend->m_events.surfaceChanged.listen([this](const auto& surface) { onSurfaceChanged(surface); });
+     m_backendListeners.metadataChanged   = m_backend->m_events.metadataChanged.listen([this](const auto& metadata) { onUpdateMeta(metadata); });
++    m_backendListeners.traitsChanged     = m_backend->m_events.traitsChanged.listen([this](const auto&) { onTraitsChanged(); });
+     m_backendListeners.stateRequest      = m_backend->m_events.stateRequest.listen([this](const auto& request) { onUpdateState(request); });
+     m_backendListeners.configureRequest  = m_backend->m_events.configureRequest.listen([this](const auto& box) { onConfigureRequest(box); });
+     m_backendListeners.geometryChanged   = m_backend->m_events.geometryChanged.listen([this](const auto& box) { onGeometryChanged(box); });
+@@ -912,6 +913,25 @@ void CWindow::requestClientFullscreen(const SClientFullscreenRequest& request) {
+     }
+ }
+ 
++void CWindow::onTraitsChanged() {
++    if (!m_isMapped || m_ruleTraitsUpdateScheduled || !g_pEventLoopManager)
++        return;
++
++    // trait changes are coalesced into one re-evaluation per event-loop iteration, only to save work
++    m_ruleTraitsUpdateScheduled = true;
++    g_pEventLoopManager->doLater([self = m_self] {
++        if (!self)
++            return;
++
++        self->m_ruleTraitsUpdateScheduled = false;
++
++        if (!self->mapped())
++            return;
++
++        self->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_MODAL | Desktop::Rule::RULE_PROP_TRANSIENT | Desktop::Rule::RULE_PROP_DIALOG);
++    });
++}
++
+ void CWindow::onUpdateMeta(const SBackendMetadata& metadata) {
+     const auto& NEWTITLE = metadata.title;
+     bool        doUpdate = false;
+diff --git a/src/desktop/view/window/Window.hpp b/src/desktop/view/window/Window.hpp
+index 2fc8225..c858a87 100644
+--- a/src/desktop/view/window/Window.hpp
++++ b/src/desktop/view/window/Window.hpp
+@@ -305,6 +305,9 @@ namespace Desktop::View {
+         UP<CWindowEffectsController> m_effects;
+         UP<CWindowStateEventTracker> m_stateTracker;
+         SP<Layout::CWindowTarget>    m_target;
++
++        bool m_ruleTraitsUpdateScheduled = false;
++        void onTraitsChanged();
+         struct {
+             CHyprSignalListener map;
+             CHyprSignalListener unmap;
+@@ -312,6 +315,7 @@ namespace Desktop::View {
+             CHyprSignalListener destroy;
+             CHyprSignalListener surfaceChanged;
+             CHyprSignalListener metadataChanged;
++            CHyprSignalListener traitsChanged;
+             CHyprSignalListener stateRequest;
+             CHyprSignalListener configureRequest;
+             CHyprSignalListener geometryChanged;
+diff --git a/src/desktop/view/window/WindowBackend.hpp b/src/desktop/view/window/WindowBackend.hpp
+index d8f60ad..f74016c 100644
+--- a/src/desktop/view/window/WindowBackend.hpp
++++ b/src/desktop/view/window/WindowBackend.hpp
+@@ -62,7 +62,10 @@ namespace Desktop::View {
+         bool overrideRedirect : 1       = false;
+         bool modal : 1                  = false;
+         bool hasModalChild : 1          = false;
+-        bool transient : 1              = false;
++        bool transient : 1              = false; // the client declared a parent, whether or not it names a mapped window
++        bool dialog : 1                 = false; // the client declared the window a dialog: it has an xdg_dialog_v1 object, its
++                                                 // declared EWMH type (the first recognized one) is DIALOG, or it is a managed X11
++                                                 // transient with no recognized type
+         bool wantsFocus : 1             = true;
+         bool suggestsFloat : 1          = false;
+         bool suggestsNoInitialFocus : 1 = false;
+diff --git a/src/desktop/view/window/X11Backend.cpp b/src/desktop/view/window/X11Backend.cpp
+index 2dcbf18..47ae7a7 100644
+--- a/src/desktop/view/window/X11Backend.cpp
++++ b/src/desktop/view/window/X11Backend.cpp
+@@ -3,7 +3,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <limits>
+-#include <span>
++#include <string>
+ 
+ #include "Window.hpp"
+ #include "../../../config/ConfigValue.hpp"
+@@ -36,49 +36,65 @@ static SBackendMetadata metadataFrom(const SP<CXWaylandSurface>& surface) {
+     };
+ }
+ 
++namespace {
++    // How a window of a given EWMH window type is handled. The types listed here are the ones the WM recognizes; not
++    // _KDE_NET_WM_WINDOW_TYPE_OVERRIDE, so a Qt frameless window, typed [_KDE_NET_WM_WINDOW_TYPE_OVERRIDE, NORMAL], is NORMAL.
++    struct SWindowType {
++        std::string      name;
++        bool             floats        = false;
++        bool             noBorder      = false;
++        bool             wantsFocus    = true;
++        bool             preventsFocus = false;
++        bool             dialog        = false;
++    };
++
+ #ifndef NO_XWAYLAND
+-static bool hasAtom(const SP<CXWaylandSurface>& surface, uint32_t atom) {
+-    return std::ranges::find(surface->m_atoms, atom) != surface->m_atoms.end();
++    const std::array WINDOW_TYPES = {
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_DESKTOP", .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_DOCK", .floats = true},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_TOOLBAR", .floats = true},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_MENU", .floats = true, .noBorder = true, .wantsFocus = false, .preventsFocus = true},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_UTILITY", .floats = true, .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_SPLASH", .floats = true, .noBorder = true, .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_DIALOG", .floats = true, .dialog = true},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_DROPDOWN_MENU", .floats = true, .noBorder = true, .wantsFocus = false, .preventsFocus = true},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_POPUP_MENU", .floats = true, .noBorder = true, .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_TOOLTIP", .floats = true, .noBorder = true, .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_NOTIFICATION", .noBorder = true, .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_COMBO", .noBorder = true, .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_DND", .wantsFocus = false},
++        SWindowType{.name = "_NET_WM_WINDOW_TYPE_NORMAL"},
++    };
++#endif
+ }
+ 
+-static bool hasAnyAtom(const SP<CXWaylandSurface>& surface, const std::span<const uint32_t> atoms) {
+-    return std::ranges::any_of(atoms, [&surface](const auto atom) { return hasAtom(surface, atom); });
+-}
++// The window's declared type: EWMH _NET_WM_WINDOW_TYPE lists types in order of preference and the first one the WM
++// recognizes applies. Null when none is recognized, which counts as no type at all (as in mutter, KWin and Openbox;
++// EWMH requires the list to contain a basic type and gives no rule for one without).
++static const SWindowType* declaredWindowType(const SP<CXWaylandSurface>& surface) {
++#ifndef NO_XWAYLAND
++    if (surface->m_atoms.empty())
++        return nullptr;
++
++    // looked up per call: atoms are interned anew whenever XWayland starts
++    std::array<uint32_t, std::tuple_size_v<decltype(WINDOW_TYPES)>> typeAtoms;
++    std::ranges::transform(WINDOW_TYPES, typeAtoms.begin(), [](const auto& type) { return HYPRATOMS.at(type.name); });
++
++    for (const auto atom : surface->m_atoms) {
++        if (const auto IT = std::ranges::find(typeAtoms, atom); IT != typeAtoms.end())
++            return &WINDOW_TYPES[IT - typeAtoms.begin()];
++    }
+ #endif
++    return nullptr;
++}
+ 
+ static SBackendTraits traitsFrom(const SP<CXWaylandSurface>& surface) {
+     if (!surface)
+         return {};
+ 
+-    bool FLOATING_ATOM         = false;
+-    bool NO_INITIAL_FOCUS_ATOM = false;
+-    bool PREVENTS_FOCUS_ATOM   = false;
+-    bool NO_BORDER_ATOM        = false;
+-
+-#ifndef NO_XWAYLAND
+-    static const std::array FLOATING_ATOMS = {
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_DIALOG"],       HYPRATOMS["_NET_WM_WINDOW_TYPE_SPLASH"],        HYPRATOMS["_NET_WM_WINDOW_TYPE_TOOLBAR"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_UTILITY"],      HYPRATOMS["_NET_WM_WINDOW_TYPE_TOOLTIP"],       HYPRATOMS["_NET_WM_WINDOW_TYPE_POPUP_MENU"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_DOCK"],         HYPRATOMS["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"], HYPRATOMS["_NET_WM_WINDOW_TYPE_MENU"],
+-        HYPRATOMS["_KDE_NET_WM_WINDOW_TYPE_OVERRIDE"],
+-    };
+-    static const std::array NO_BORDER_ATOMS = {
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_POPUP_MENU"], HYPRATOMS["_NET_WM_WINDOW_TYPE_NOTIFICATION"], HYPRATOMS["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_COMBO"],      HYPRATOMS["_NET_WM_WINDOW_TYPE_MENU"],         HYPRATOMS["_NET_WM_WINDOW_TYPE_SPLASH"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_TOOLTIP"],
+-    };
+-
+-    for (const auto atom : surface->m_atoms) {
+-        if (std::ranges::find(FLOATING_ATOMS, atom) == FLOATING_ATOMS.end())
+-            continue;
+-
+-        FLOATING_ATOM         = true;
+-        NO_INITIAL_FOCUS_ATOM = atom != HYPRATOMS["_NET_WM_WINDOW_TYPE_DIALOG"];
+-        PREVENTS_FOCUS_ATOM   = atom == HYPRATOMS["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"] || atom == HYPRATOMS["_NET_WM_WINDOW_TYPE_MENU"];
+-        break;
+-    }
+-    NO_BORDER_ATOM = hasAnyAtom(surface, NO_BORDER_ATOMS);
+-#endif
++    const auto TYPE = declaredWindowType(surface);
++    // EWMH: a managed window with WM_TRANSIENT_FOR and no type must be taken as a dialog
++    const bool DIALOG = TYPE ? TYPE->dialog : surface->m_transient && !surface->m_overrideRedirect;
+ 
+     const auto HINTS      = surface->m_sizeHints.get();
+     const bool FIXED_SIZE = HINTS && HINTS->min_width > 0 && HINTS->min_height > 0 && HINTS->max_width > 0 && HINTS->max_height > 0 && HINTS->min_width == HINTS->max_width &&
+@@ -91,11 +107,12 @@ static SBackendTraits traitsFrom(const SP<CXWaylandSurface>& surface) {
+         .modal                  = surface->m_modal,
+         .hasModalChild          = HAS_MODAL_CHILD,
+         .transient              = surface->m_transient,
+-        .wantsFocus             = surface->wantsFocus(),
+-        .suggestsFloat          = FLOATING_ATOM || surface->m_modal || surface->m_transient || ROLE_FLOATS || surface->m_overrideRedirect || surface->m_parent || FIXED_SIZE,
+-        .suggestsNoInitialFocus = NO_INITIAL_FOCUS_ATOM,
+-        .preventsFocus          = PREVENTS_FOCUS_ATOM,
+-        .suggestsNoBorder       = NO_BORDER_ATOM || surface->m_overrideRedirect,
++        .dialog                 = DIALOG,
++        .wantsFocus             = !TYPE || TYPE->wantsFocus,
++        .suggestsFloat          = (TYPE && TYPE->floats) || surface->m_modal || surface->m_transient || ROLE_FLOATS || surface->m_overrideRedirect || surface->m_parent || FIXED_SIZE,
++        .suggestsNoInitialFocus = TYPE && TYPE->floats && !TYPE->dialog,
++        .preventsFocus          = TYPE && TYPE->preventsFocus,
++        .suggestsNoBorder       = (TYPE && TYPE->noBorder) || surface->m_overrideRedirect,
+         .fullscreen             = surface->m_fullscreen,
+     };
+ }
+@@ -128,7 +145,7 @@ static bool metadataEqual(const SBackendMetadata& lhs, const SBackendMetadata& r
+ }
+ 
+ static bool traitsEqual(const SBackendTraits& lhs, const SBackendTraits& rhs) {
+-    return lhs.overrideRedirect == rhs.overrideRedirect && lhs.modal == rhs.modal && lhs.hasModalChild == rhs.hasModalChild && lhs.transient == rhs.transient &&
++    return lhs.overrideRedirect == rhs.overrideRedirect && lhs.modal == rhs.modal && lhs.hasModalChild == rhs.hasModalChild && lhs.transient == rhs.transient && lhs.dialog == rhs.dialog &&
+         lhs.wantsFocus == rhs.wantsFocus && lhs.suggestsFloat == rhs.suggestsFloat && lhs.suggestsNoInitialFocus == rhs.suggestsNoInitialFocus &&
+         lhs.preventsFocus == rhs.preventsFocus && lhs.suggestsNoBorder == rhs.suggestsNoBorder && lhs.fullscreen == rhs.fullscreen;
+ }
+@@ -207,6 +224,7 @@ CX11Backend::CX11Backend(SP<CXWaylandSurface> surface) : m_xwaylandSurface(surfa
+         updateMetadata(true);
+         updateTraits(true);
+     });
++    m_listeners.traits         = surface->m_events.traitsChanged.listen([this] { updateTraits(true); });
+     m_listeners.configureRequest =
+         surface->m_events.configureRequest.listen([this](const CBox& box) { m_events.configureRequest.emit(clientToLogical(box, preferredMonitor(nullptr))); });
+     m_listeners.setGeometry = surface->m_events.setGeometry.listen([this] {
+diff --git a/src/desktop/view/window/X11Backend.hpp b/src/desktop/view/window/X11Backend.hpp
+index 9b0d6b9..d661c46 100644
+--- a/src/desktop/view/window/X11Backend.hpp
++++ b/src/desktop/view/window/X11Backend.hpp
+@@ -78,6 +78,7 @@ namespace Desktop::View {
+             CHyprSignalListener resourceChange;
+             CHyprSignalListener state;
+             CHyprSignalListener metadata;
++            CHyprSignalListener traits;
+             CHyprSignalListener configureRequest;
+             CHyprSignalListener setGeometry;
+             CHyprSignalListener activate;
+diff --git a/src/ipc/s1/Commands.cpp b/src/ipc/s1/Commands.cpp
+index fb12ee2..14b873f 100644
+--- a/src/ipc/s1/Commands.cpp
++++ b/src/ipc/s1/Commands.cpp
+@@ -475,6 +475,9 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
+     "initialTitle": "{}",
+     "pid": {},
+     "xwayland": {},
++    "modal": {},
++    "transient": {},
++    "dialog": {},
+     "pinned": {},
+     "pinFullscreened": {},
+     "fullscreen": {},
+@@ -505,7 +508,8 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
+             escapeJSONStrings(w->metadata().title()),
+             escapeJSONStrings(w->metadata().initialAppID()),
+             escapeJSONStrings(w->metadata().initialTitle()),
+-            w->backend().pid(), (w->backend().isX11() ? "true" : "false"), ((w->m_state & Desktop::View::WINDOW_STATE_PINNED) ? "true" : "false"),
++            w->backend().pid(), (w->backend().isX11() ? "true" : "false"), (w->backend().traits().modal ? "true" : "false"), (w->backend().traits().transient ? "true" : "false"), (w->backend().traits().dialog ? "true" : "false"),
++            ((w->m_state & Desktop::View::WINDOW_STATE_PINNED) ? "true" : "false"),
+             (w->fullscreenPolicy().pinFullscreened() ? "true" : "false"),
+             sc<uint8_t>(Fullscreen::controller()->getFullscreenModes(w).internal),
+             sc<uint8_t>(Fullscreen::controller()->getFullscreenModes(w).client),
+@@ -523,7 +527,7 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
+             "Window {:x} -> {}:\n\tmapped: {}\n\thidden: {}\n\tvisible: {}\n\tacceptsInput: {}\n\tat: {},{}\n\tsize: {},{}\n\tworkspace: {} ({})\n\tfloating: {}\n\tmonitor: "
+             "{}\n\tclass: {}\n\ttitle: "
+             "{}\n\tinitialClass: {}\n\tinitialTitle: {}\n\tpid: "
+-            "{}\n\txwayland: {}\n\tpinned: {}\n\tpinFullscreened: "
++            "{}\n\txwayland: {}\n\tmodal: {}\n\ttransient: {}\n\tdialog: {}\n\tpinned: {}\n\tpinFullscreened: "
+             "{}\n\tfullscreen: {}\n\tfullscreenClient: {}\n\tfullscreenHandler: {}\n\tallowedOverFullscreen: {}\n\tgrouped: {}\n\ttags: {}\n\tswallowing: {:x}\n\tfocusHistoryID: "
+             "{}\n\tinhibitingIdle: "
+             "{}\n\txdgTag: "
+@@ -547,6 +551,9 @@ std::string CCommandFormatter::getWindowData(PHLWINDOW w, eHyprCtlOutputFormat f
+             w->metadata().initialTitle(),
+             w->backend().pid(),
+             sc<int>(w->backend().isX11()),
++            sc<int>(w->backend().traits().modal),
++            sc<int>(w->backend().traits().transient),
++            sc<int>(w->backend().traits().dialog),
+             sc<int>(sc<bool>(w->m_state & Desktop::View::WINDOW_STATE_PINNED)),
+             sc<int>(w->fullscreenPolicy().pinFullscreened()),
+             sc<uint8_t>(Fullscreen::controller()->getFullscreenModes(w).internal),
+diff --git a/src/protocols/XDGDialog.cpp b/src/protocols/XDGDialog.cpp
+index ad6b3ee..6c2777e 100644
+--- a/src/protocols/XDGDialog.cpp
++++ b/src/protocols/XDGDialog.cpp
+@@ -23,19 +23,21 @@ CXDGDialogV1Resource::CXDGDialogV1Resource(SP<CXdgDialogV1> resource_, SP<CXDGTo
+ }
+ 
+ void CXDGDialogV1Resource::updateWindow() {
+-    if UNLIKELY (!m_toplevel || !m_toplevel->m_parent || !m_toplevel->m_parent->m_owner)
++    if UNLIKELY (!m_toplevel)
+         return;
+ 
+-    const auto HLSURFACE = Desktop::View::CWLSurface::fromResource(m_toplevel->m_parent->m_owner->m_surface.lock());
+-    if UNLIKELY (!HLSURFACE)
+-        return;
+-
+-    const auto WINDOW = Desktop::View::CWindow::fromView(HLSURFACE->view());
++    // the dialog's modality is a trait of it and, as having a modal child, of its parent
++    m_toplevel->m_events.traitsChanged.emit();
++    if (m_toplevel->m_parent)
++        m_toplevel->m_parent->m_events.traitsChanged.emit();
++}
+ 
+-    if UNLIKELY (!WINDOW)
++CXDGDialogV1Resource::~CXDGDialogV1Resource() {
++    if (!m_toplevel)
+         return;
+ 
+-    WINDOW->m_ruleApplicator->propertiesChanged(Desktop::Rule::RULE_PROP_MODAL);
++    m_toplevel->m_dialog.reset();
++    updateWindow();
+ }
+ 
+ bool CXDGDialogV1Resource::good() {
+@@ -56,6 +58,11 @@ CXDGWmDialogManagerResource::CXDGWmDialogManagerResource(SP<CXdgWmDialogV1> reso
+             return;
+         }
+ 
++        if UNLIKELY (!tl->m_dialog.expired()) {
++            r->error(XDG_WM_DIALOG_V1_ERROR_ALREADY_USED, "toplevel already has an xdg_dialog_v1");
++            return;
++        }
++
+         const auto RESOURCE = PROTO::xdgDialog->m_dialogs.emplace_back(makeShared<CXDGDialogV1Resource>(makeShared<CXdgDialogV1>(r->client(), r->version(), id), tl));
+ 
+         if UNLIKELY (!RESOURCE->good()) {
+@@ -64,6 +71,7 @@ CXDGWmDialogManagerResource::CXDGWmDialogManagerResource(SP<CXdgWmDialogV1> reso
+         }
+ 
+         tl->m_dialog = RESOURCE;
++        tl->m_events.traitsChanged.emit();
+     });
+ }
+ 
+diff --git a/src/protocols/XDGDialog.hpp b/src/protocols/XDGDialog.hpp
+index 316f168..310bfe5 100644
+--- a/src/protocols/XDGDialog.hpp
++++ b/src/protocols/XDGDialog.hpp
+@@ -10,6 +10,7 @@ class CXDGToplevelResource;
+ class CXDGDialogV1Resource {
+   public:
+     CXDGDialogV1Resource(SP<CXdgDialogV1> resource_, SP<CXDGToplevelResource> toplevel_);
++    ~CXDGDialogV1Resource();
+ 
+     bool good();
+ 
+diff --git a/src/protocols/XDGForeignV2.cpp b/src/protocols/XDGForeignV2.cpp
+index 198fceb..755becb 100644
+--- a/src/protocols/XDGForeignV2.cpp
++++ b/src/protocols/XDGForeignV2.cpp
+@@ -7,6 +7,8 @@
+ #include <string>
+ #include <string_view>
+ #include <unordered_map>
++#include <utility>
++#include <algorithm>
+ #include <wayland-server.h>
+ #include "protocols/core/Compositor.hpp"
+ 
+@@ -126,8 +128,11 @@ CXDGImportedResourceV2::CXDGImportedResourceV2(SP<CZxdgImportedV2> imported, SP<
+             return;
+         }
+ 
+-        if LIKELY (auto exportedTopLevel = m_exported->xdgSurf(); !exportedTopLevel.expired())
+-            CHILDTOPLEVEL->setNewParent(exportedTopLevel.lock());
++        if LIKELY (auto exportedTopLevel = m_exported->xdgSurf(); !exportedTopLevel.expired()) {
++            CHILDTOPLEVEL->setNewParent(exportedTopLevel.lock(), this);
++            if (std::ranges::find(m_children, CHILDTOPLEVEL) == m_children.end())
++                m_children.emplace_back(CHILDTOPLEVEL);
++        }
+     });
+ 
+     if (exported)
+@@ -140,7 +145,18 @@ CXDGImportedResourceV2::CXDGImportedResourceV2(SP<CZxdgImportedV2> imported, SP<
+         invalidate();
+ }
+ 
+-CXDGImportedResourceV2::~CXDGImportedResourceV2() {}
++CXDGImportedResourceV2::~CXDGImportedResourceV2() {
++    dropRelationships();
++}
++
++// Destroying the import, revoking the export or destroying the exported toplevel invalidates the relationships set
++// up through this import (xdg-foreign-unstable-v2): a child whose parent this import still owns has none any more.
++void CXDGImportedResourceV2::dropRelationships() {
++    for (const auto& child : std::exchange(m_children, {})) {
++        if (const auto CHILD = child.lock(); CHILD && CHILD->m_parentSource == this)
++            CHILD->setNewParent(nullptr);
++    }
++}
+ 
+ bool CXDGImportedResourceV2::good() const {
+     return m_resource->resource();
+@@ -151,6 +167,7 @@ void CXDGImportedResourceV2::invalidate() {
+         return;
+ 
+     m_invalid = true;
++    dropRelationships();
+ 
+     if (!m_destroyedSent && m_resource && m_resource->resource()) {
+         m_destroyedSent = true;
+diff --git a/src/protocols/XDGForeignV2.hpp b/src/protocols/XDGForeignV2.hpp
+index 092945d..a42c9b9 100644
+--- a/src/protocols/XDGForeignV2.hpp
++++ b/src/protocols/XDGForeignV2.hpp
+@@ -52,6 +52,10 @@ class CXDGImportedResourceV2 {
+     bool                       m_invalid       = false;
+     bool                       m_destroyedSent = false;
+ 
++    // toplevels parented through this import; each is unparented on drop only while this import still set its parent
++    std::vector<WP<CXDGToplevelResource>> m_children;
++    void                                  dropRelationships();
++
+     struct {
+         CHyprSignalListener exportedDestroyed;
+     } m_listeners;
+diff --git a/src/protocols/XDGShell.cpp b/src/protocols/XDGShell.cpp
+index 22371d7..7d04bd0 100644
+--- a/src/protocols/XDGShell.cpp
++++ b/src/protocols/XDGShell.cpp
+@@ -326,7 +326,7 @@ bool CXDGToplevelResource::shouldIgnoreInitialMaximizeds() const {
+     return false;
+ }
+ 
+-void CXDGToplevelResource::setNewParent(SP<CXDGToplevelResource> newParent) {
++void CXDGToplevelResource::setNewParent(SP<CXDGToplevelResource> newParent, const void* source) {
+     auto oldParent = m_parent;
+ 
+     if (m_parent)
+@@ -357,7 +357,9 @@ void CXDGToplevelResource::setNewParent(SP<CXDGToplevelResource> newParent) {
+         }
+     }
+ 
+-    m_parent = newParent;
++    m_parent         = newParent;
++    m_declaredParent = !!newParent;
++    m_parentSource   = newParent ? source : nullptr;
+     if (m_parent) {
+         m_parent->m_children.emplace_back(m_self);
+         if (m_parent->m_window && (m_parent->m_window->m_state & Desktop::View::WINDOW_STATE_PINNED)) {
+@@ -366,12 +368,21 @@ void CXDGToplevelResource::setNewParent(SP<CXDGToplevelResource> newParent) {
+         }
+     }
+     LOG(Log::DEBUG, "Toplevel {:x} sets parent to {:x}{}", (uintptr_t)this, (uintptr_t)newParent.get(), (oldParent ? std::format(" (was {:x})", (uintptr_t)oldParent.get()) : ""));
++
++    m_events.traitsChanged.emit();
++    if (oldParent)
++        oldParent->m_events.traitsChanged.emit();
++    if (m_parent)
++        m_parent->m_events.traitsChanged.emit();
+ }
+ 
+ CXDGToplevelResource::~CXDGToplevelResource() {
+     m_events.destroy.emit();
+-    if (m_parent)
+-        std::erase_if(m_parent->m_children, [this](const auto& other) { return !other || other.get() == this; });
++    if (!m_parent)
++        return;
++
++    std::erase_if(m_parent->m_children, [this](const auto& other) { return !other || other.get() == this; });
++    m_parent->m_events.traitsChanged.emit();
+ }
+ 
+ SP<CXDGToplevelResource> CXDGToplevelResource::fromResource(wl_resource* res) {
+diff --git a/src/protocols/XDGShell.hpp b/src/protocols/XDGShell.hpp
+index 85a06ef..1914351 100644
+--- a/src/protocols/XDGShell.hpp
++++ b/src/protocols/XDGShell.hpp
+@@ -120,7 +120,8 @@ class CXDGToplevelResource {
+     uint32_t setActive(bool active);
+     uint32_t setResizing(bool resizing);
+     uint32_t setSuspeneded(bool sus);
+-    void     setNewParent(SP<CXDGToplevelResource> newParent);
++    // source: what sets the parent, nullptr for xdg_toplevel.set_parent, otherwise the xdg-foreign import doing it
++    void     setNewParent(SP<CXDGToplevelResource> newParent, const void* source = nullptr);
+ 
+     void     close();
+ 
+@@ -128,6 +129,7 @@ class CXDGToplevelResource {
+         CSignalT<>                          sizeLimitsChanged;
+         CSignalT<>                          stateChanged;    // maximized, fs, minimized, etc.
+         CSignalT<>                          metadataChanged; // title, appid
++        CSignalT<>                          traitsChanged;   // parent, xdg_dialog creation, modality and destruction, a child's modality, a child's destruction
+         CSignalT<SXDGToplevelMoveRequest>   requestMove;
+         CSignalT<SXDGToplevelResizeRequest> requestResize;
+         CSignalT<>                          destroy; // only the role
+@@ -155,6 +157,10 @@ class CXDGToplevelResource {
+     } m_pending, m_current;
+ 
+     WP<CXDGToplevelResource>              m_parent;
++    // the client named a parent (set_parent, or xdg-foreign set_parent_of) and hasn't cleared it; a set_parent
++    // parent stays declared after it is destroyed, an xdg-foreign one is dropped with its import or export
++    bool                                  m_declaredParent = false;
++    const void*                           m_parentSource   = nullptr; // the source passed to setNewParent for the current parent
+     WP<CXDGDialogV1Resource>              m_dialog;
+ 
+     std::optional<std::string>            m_toplevelTag;
+diff --git a/src/xwayland/XSurface.cpp b/src/xwayland/XSurface.cpp
+index af31b71..4ce7322 100644
+--- a/src/xwayland/XSurface.cpp
++++ b/src/xwayland/XSurface.cpp
+@@ -133,6 +133,10 @@ void CXWaylandSurface::map() {
+ 
+     m_events.map.emit();
+ 
++    // a mapped modal child is part of its parent's traits
++    if (const auto PARENT = m_parent.lock(); PARENT && m_modal)
++        PARENT->m_events.traitsChanged.emit();
++
+     g_pXWayland->m_wm->updateClientList();
+ }
+ 
+@@ -147,6 +151,10 @@ void CXWaylandSurface::unmap() {
+ 
+     m_mapped = false;
+     m_events.unmap.emit();
++
++    if (const auto PARENT = m_parent.lock(); PARENT && m_modal)
++        PARENT->m_events.traitsChanged.emit();
++
+     m_surface->unmap();
+ 
+     LOG(Log::DEBUG, "XWayland surface {:x} unmapping", rc<uintptr_t>(this));
+@@ -172,27 +180,6 @@ void CXWaylandSurface::considerMap() {
+     LOG(Log::DEBUG, "XWayland surface: considerMap, nope, we don't have a buffer");
+ }
+ 
+-bool CXWaylandSurface::wantsFocus() {
+-    if (m_atoms.empty())
+-        return true;
+-
+-    const std::array<uint32_t, 10> search = {
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_COMBO"],   HYPRATOMS["_NET_WM_WINDOW_TYPE_DND"],          HYPRATOMS["_NET_WM_WINDOW_TYPE_DROPDOWN_MENU"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_MENU"],    HYPRATOMS["_NET_WM_WINDOW_TYPE_NOTIFICATION"], HYPRATOMS["_NET_WM_WINDOW_TYPE_POPUP_MENU"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_SPLASH"],  HYPRATOMS["_NET_WM_WINDOW_TYPE_DESKTOP"],      HYPRATOMS["_NET_WM_WINDOW_TYPE_TOOLTIP"],
+-        HYPRATOMS["_NET_WM_WINDOW_TYPE_UTILITY"],
+-    };
+-
+-    for (auto const& searched : search) {
+-        for (auto const& a : m_atoms) {
+-            if (a == searched)
+-                return false;
+-        }
+-    }
+-
+-    return true;
+-}
+-
+ void CXWaylandSurface::configure(const CBox& box) {
+     Vector2D oldSize = m_geometry.size();
+ 
+@@ -243,6 +230,18 @@ void CXWaylandSurface::setMinimized(bool mz) {
+     g_pXWayland->m_wm->sendState(m_self.lock());
+ }
+ 
++void CXWaylandSurface::setModal(bool modal) {
++    if (modal == m_modal)
++        return;
++
++    m_modal = modal;
++    m_events.traitsChanged.emit();
++    // a modal child is part of its parent's traits
++    if (const auto PARENT = m_parent.lock())
++        PARENT->m_events.traitsChanged.emit();
++    g_pXWayland->m_wm->sendState(m_self.lock());
++}
++
+ void CXWaylandSurface::restackToTop() {
+     uint32_t values[1] = {XCB_STACK_MODE_ABOVE};
+ 
+@@ -326,10 +325,6 @@ void CXWaylandSurface::unmap() {
+     ;
+ }
+ 
+-bool CXWaylandSurface::wantsFocus() {
+-    return false;
+-}
+-
+ void CXWaylandSurface::configure(const CBox& box) {
+     ;
+ }
+@@ -346,6 +341,10 @@ void CXWaylandSurface::setMinimized(bool mz) {
+     ;
+ }
+ 
++void CXWaylandSurface::setModal(bool modal) {
++    ;
++}
++
+ void CXWaylandSurface::restackToTop() {
+     ;
+ }
+diff --git a/src/xwayland/XSurface.hpp b/src/xwayland/XSurface.hpp
+index ee38a3c..c5af48e 100644
+--- a/src/xwayland/XSurface.hpp
++++ b/src/xwayland/XSurface.hpp
+@@ -47,6 +47,7 @@ class CXWaylandSurface {
+     struct {
+         CSignalT<>     stateChanged;    // maximized, fs, minimized, etc.
+         CSignalT<>     metadataChanged; // title, appid
++        CSignalT<>     traitsChanged;   // WM_TRANSIENT_FOR, _NET_WM_WINDOW_TYPE, _NET_WM_STATE, a child's modality
+         CSignalT<>     destroy;
+ 
+         CSignalT<>     resourceChange; // associated / dissociated
+@@ -80,6 +81,8 @@ class CXWaylandSurface {
+     CBox                              m_geometry;
+     bool                              m_overrideRedirect = false;
+     bool                              m_withdrawn        = false;
++    // EWMH: the WM owns _NET_WM_STATE from the window's MapNotify until it is withdrawn; otherwise the client owns it
++    bool                              m_stateManagedByWM = false;
+     bool                              m_fullscreen       = false;
+     bool                              m_maximized        = false;
+     bool                              m_minimized        = false;
+@@ -97,11 +100,11 @@ class CXWaylandSurface {
+     std::string                       m_role      = "";
+     bool                              m_transient = false;
+ 
+-    bool                              wantsFocus();
+     void                              configure(const CBox& box);
+     void                              activate(bool activate);
+     void                              setFullscreen(bool fs);
+     void                              setMinimized(bool mz);
++    void                              setModal(bool modal);
+     void                              restackToTop();
+     void                              close();
+     void                              ping();
+diff --git a/src/xwayland/XWM.cpp b/src/xwayland/XWM.cpp
+index 9f081e5..c65e7ca 100644
+--- a/src/xwayland/XWM.cpp
++++ b/src/xwayland/XWM.cpp
+@@ -9,6 +9,7 @@
+ #include <fcntl.h>
+ #include <cstring>
+ #include <algorithm>
++#include <span>
+ #include <unordered_map>
+ #include <xcb/xcb_icccm.h>
+ 
+@@ -149,6 +150,7 @@ void CXWM::handleMapNotify(xcb_map_notify_event_t* e) {
+         return;
+ 
+     XSURF->setWithdrawn(false);
++    XSURF->m_stateManagedByWM = true;
+     sendState(XSURF);
+     xcb_flush(getConnection());
+ 
+@@ -164,26 +166,26 @@ void CXWM::handleUnmapNotify(xcb_unmap_notify_event_t* e) {
+     XSURF->unmap();
+     dissociate(XSURF);
+ 
+-    if (XSURF->m_overrideRedirect)
++    if (!XSURF->m_stateManagedByWM)
+         return;
+ 
+     XSURF->setWithdrawn(true);
+     sendState(XSURF);
++    XSURF->m_stateManagedByWM = false;
+     xcb_flush(getConnection());
+ }
+ 
+-static bool lookupParentExists(SP<CXWaylandSurface> XSURF, SP<CXWaylandSurface> prospectiveChild) {
++// whether candidate is surface itself or one of its ancestors
++static bool isSelfOrAncestor(SP<CXWaylandSurface> surface, SP<CXWaylandSurface> candidate) {
+     std::vector<SP<CXWaylandSurface>> visited;
+ 
+-    while (XSURF->m_parent) {
+-        if (XSURF->m_parent == prospectiveChild)
++    for (auto s = surface; s; s = s->m_parent.lock()) {
++        if (s == candidate)
+             return true;
+-        visited.emplace_back(XSURF);
+-
+-        XSURF = XSURF->m_parent.lock();
+ 
+-        if (std::ranges::find(visited, XSURF) != visited.end())
++        if (std::ranges::find(visited, s) != visited.end())
+             return false;
++        visited.emplace_back(s);
+     }
+ 
+     return false;
+@@ -244,17 +246,27 @@ void CXWM::readProp(SP<CXWaylandSurface> XSURF, uint32_t atom, xcb_get_property_
+         XSURF->m_events.metadataChanged.emit();
+     };
+ 
++    // a list property of 32-bit items of the given type (ATOM, WINDOW, ...); empty when the reply isn't one (wrong type
++    // or format, or deleted)
++    auto list32 = [&](xcb_atom_t type) -> std::span<const uint32_t> {
++        if (reply->type != type || reply->format != 32)
++            return {};
++        return {rc<const uint32_t*>(value), reply->value_len};
++    };
++
+     auto handleWindowType = [&]() {
+-        auto* atomsArr = rc<const xcb_atom_t*>(value);
+-        XSURF->m_atoms.assign(atomsArr, atomsArr + reply->value_len);
++        const auto ATOMS = list32(XCB_ATOM_ATOM);
++        XSURF->m_atoms.assign(ATOMS.begin(), ATOMS.end());
++        XSURF->m_events.traitsChanged.emit();
+     };
+ 
+     auto handleWMState = [&]() {
+-        auto* atoms = rc<const xcb_atom_t*>(value);
+-        for (uint32_t i = 0; i < reply->value_len; i++) {
+-            if (atoms[i] == HYPRATOMS["_NET_WM_STATE_MODAL"])
+-                XSURF->m_modal = true;
+-        }
++        // while the WM manages the window, _NET_WM_STATE is the WM's output (EWMH): reading it back would undo state
++        // the WM applied after its last write
++        if (XSURF->m_stateManagedByWM)
++            return;
++
++        XSURF->setModal(std::ranges::contains(list32(XCB_ATOM_ATOM), HYPRATOMS["_NET_WM_STATE_MODAL"]));
+     };
+ 
+     auto handleWMHints = [&]() {
+@@ -288,18 +300,34 @@ void CXWM::readProp(SP<CXWaylandSurface> XSURF, uint32_t atom, xcb_get_property_
+     };
+ 
+     auto handleTransientFor = [&]() {
+-        if (reply->type != XCB_ATOM_WINDOW)
+-            return;
+-        const auto XID     = rc<const xcb_window_t*>(value);
+-        XSURF->m_transient = XID;
+-        if (!XID)
+-            return;
++        const auto         WINDOWS = list32(XCB_ATOM_WINDOW);
++        const xcb_window_t XID     = WINDOWS.empty() ? XCB_WINDOW_NONE : WINDOWS.front();
++
++        const auto OLDPARENT = XSURF->m_parent.lock();
++        if (OLDPARENT)
++            std::erase_if(OLDPARENT->m_children, [&](const auto& child) { return !child || child == XSURF; });
++        XSURF->m_parent.reset();
++
++        // set even when it names no managed window, e.g. a group transient on the root
++        XSURF->m_transient = XID != XCB_WINDOW_NONE;
++
++        if (XSURF->m_transient) {
++            const auto NEWXSURF = windowForXID(XID);
++            if (!NEWXSURF)
++                LOG(Log::DEBUG, "[xwm] Transient for {:x}, which is not a managed window: no parent", XID);
++            else if (isSelfOrAncestor(NEWXSURF, XSURF))
++                LOG(Log::DEBUG, "[xwm] Denying transient because it would create a loop");
++            else {
++                XSURF->m_parent = NEWXSURF;
++                NEWXSURF->m_children.emplace_back(XSURF);
++            }
++        }
+ 
+-        if (const auto NEWXSURF = windowForXID(*XID); NEWXSURF && !lookupParentExists(XSURF, NEWXSURF)) {
+-            XSURF->m_parent = NEWXSURF;
+-            NEWXSURF->m_children.emplace_back(XSURF);
+-        } else
+-            LOG(Log::DEBUG, "[xwm] Denying transient because it would create a loop");
++        XSURF->m_events.traitsChanged.emit();
++        if (OLDPARENT)
++            OLDPARENT->m_events.traitsChanged.emit();
++        if (const auto PARENT = XSURF->m_parent.lock())
++            PARENT->m_events.traitsChanged.emit();
+     };
+ 
+     auto handleSizeHints = [&]() {
+@@ -463,6 +491,11 @@ void CXWM::handleClientMessage(xcb_client_message_event_t* e) {
+ 
+                 if (prop == HYPRATOMS["_NET_WM_STATE_FULLSCREEN"])
+                     XSURF->m_state.requestsFullscreen = updateState(action, XSURF->m_fullscreen);
++                // while the client owns _NET_WM_STATE (EWMH: before the WM manages the window, and once withdrawn), modal is
++                // whatever the client wrote there, so modal messages apply only to managed windows; the other states are
++                // requests, handled either way
++                if (prop == HYPRATOMS["_NET_WM_STATE_MODAL"] && XSURF->m_stateManagedByWM)
++                    XSURF->setModal(updateState(action, XSURF->m_modal));
+                 if (prop == HYPRATOMS["_NET_WM_STATE_HIDDEN"])
+                     XSURF->m_state.requestsMinimize = updateState(action, XSURF->m_minimized);
+                 if (prop == HYPRATOMS["_NET_WM_STATE_MAXIMIZED_VERT"] || prop == HYPRATOMS["_NET_WM_STATE_MAXIMIZED_HORZ"])
+@@ -1131,6 +1164,11 @@ void CXWM::sendState(SP<CXWaylandSurface> surf) {
+     if (surf->m_fullscreen && surf->m_mapped && surf == m_focusedSurface)
+         surf->setWithdrawn(false); // resend normal state
+ 
++    // EWMH: the WM writes _NET_WM_STATE only while it manages the window (deleting it when the window is withdrawn);
++    // otherwise the property is the client's
++    if (!surf->m_stateManagedByWM)
++        return;
++
+     if (surf->m_withdrawn) {
+         xcb_delete_property(getConnection(), surf->m_xID, HYPRATOMS["_NET_WM_STATE"]);
+         return;

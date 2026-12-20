@@ -360,6 +360,27 @@ in
       # on disconnect, and work scheduled for later finds its objects gone.
       # wlr-screencopy copy without damage copies on the monitor's next frame;
       # a region is clipped to the output, and an empty one fails.
+      #
+      # transient-modal-props: window-rule matches, Lua window fields and
+      # hyprctl clients fields `transient` (the client named a parent: xdg
+      # set_parent, which holds until the client sets another parent or none,
+      # even after that parent is destroyed; xdg-foreign set_parent_of,
+      # cleared when that import, the export or the exported toplevel goes
+      # away; or a non-None WM_TRANSIENT_FOR), `modal` (xdg-dialog-v1 or
+      # _NET_WM_STATE_MODAL) and `dialog` (an xdg_dialog_v1 object, or the
+      # declared EWMH window type DIALOG, i.e. the first recognized type in
+      # _NET_WM_WINDOW_TYPE, which also decides floating, focus and borders;
+      # an X11 transient that isn't override-redirect and has no recognized
+      # type, whether the property is unset or lists only unknown types,
+      # counts as a dialog too; _KDE_NET_WM_WINDOW_TYPE_OVERRIDE is not a
+      # recognized type, as upstream). On X11, WM_TRANSIENT_FOR None or deleted
+      # clears transient and the parent link. _NET_WM_STATE of a managed (not
+      # override-redirect) window belongs to Hyprland from its MapNotify until
+      # it is withdrawn and to the client otherwise. While it manages the
+      # window, Hyprland writes it whenever a state it applied changes (modal
+      # from add/remove messages right away), never a request it hasn't
+      # applied yet; modal follows the client's property while the client
+      # owns it.
       package =
         (pkgs.hyprland.override {
           aquamarine = pkgs.aquamarine.overrideAttrs (old: {
@@ -373,6 +394,7 @@ in
               ./patches/hyprland-rgb-range.patch
               ./patches/hyprland-window-composited.patch
               ./patches/hyprland-hidden-window-capture.patch
+              ./patches/hyprland-transient-modal-props.patch
             ];
           });
     };
