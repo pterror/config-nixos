@@ -15,11 +15,11 @@
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "claude-code";
-  version = "2.1.346";
+  version = "2.1.355";
 
   src = fetchzip {
     url = "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-${finalAttrs.version}.tgz";
-    hash = "sha256-P6OZxb9uEMtbNFtnzHDqdM1cA4lQNohWBB1Ir5OU6KQ=";
+    hash = "sha256-iQ2M/z0Rpkuotcfe0V2CCNmchx9xOnFF4ae7UOborpU=";
   };
 
   nativeBuildInputs = [
