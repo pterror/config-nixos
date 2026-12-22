@@ -14,10 +14,9 @@ Claude-Session: https://claude.ai/code/session_01Umh3zwWtXuzJUMdHLpc7TB
  1 file changed, 4 insertions(+), 5 deletions(-)
 
 diff --git a/dlls/win32u/opengl.c b/dlls/win32u/opengl.c
-index 1068286..5569f36 100644
 --- a/dlls/win32u/opengl.c
 +++ b/dlls/win32u/opengl.c
-@@ -3902,18 +3902,17 @@ D3DKMT_HANDLE create_opengl_swapchain( HWND toplevel, HWND hwnd )
+@@ -3925,21 +3925,20 @@ D3DKMT_HANDLE create_opengl_swapchain( HWND toplevel, HWND hwnd )
  
      make_thread_context_current( NULL, swapchain->drawable );
  
@@ -26,12 +25,15 @@ index 1068286..5569f36 100644
 -
      for (UINT i = 0; i < ARRAY_SIZE(resources); i++)
      {
-+        /* texture storage is immutable, each resource needs its own texture */
-+        funcs->p_glGenTextures( 1, &texture );
-+        funcs->p_glBindTexture( GL_TEXTURE_2D, texture );
-         funcs->p_glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA8, size.cx, size.cy );
-         resources[i] = driver_funcs->p_texture_export( texture, &global );
-+        funcs->p_glDeleteTextures( 1, &texture );
+         if ((resources[i] = user_driver->pCreateD3DKMTResource( D3DDDIFMT_X8R8G8B8, size, &global )) == -1)
+         {
++            /* texture storage is immutable, each resource needs its own texture */
++            funcs->p_glGenTextures( 1, &texture );
++            funcs->p_glBindTexture( GL_TEXTURE_2D, texture );
+             funcs->p_glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA8, size.cx, size.cy );
+             resources[i] = driver_funcs->p_texture_export( texture, &global );
++            funcs->p_glDeleteTextures( 1, &texture );
+         }
          if (!resources[i]) goto failed;
      }
  
