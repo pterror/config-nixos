@@ -9,6 +9,9 @@
     qti.url = "git+https://github.com/pterror/qti?submodules=1";
     qti.inputs.nixpkgs.follows = "nixpkgs";
     nix-gaming.url = "github:fufexan/nix-gaming";
+    # wine-tkg is patched locally, so nix-gaming's binary cache never applies;
+    # following avoids a second copy of every library wine links against.
+    nix-gaming.inputs.nixpkgs.follows = "nixpkgs";
     llm.url = "path:./flakes/llm";
     llm.inputs.nixpkgs.follows = "nixpkgs";
     marinara.url = "path:./flakes/marinara";
