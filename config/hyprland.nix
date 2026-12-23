@@ -194,6 +194,14 @@ in
   hl.bind(mod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
   hl.bind(mod .. " + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 
+  -- Cinema replaces the workspace wheel bindings when its adapter is installed.
+  local cinema_adapter = os.getenv("HOME") .. "/.local/share/cinema/hyprland.lua"
+  local cinema_file = io.open(cinema_adapter, "r")
+  if cinema_file then
+    cinema_file:close()
+    dofile(cinema_adapter)
+  end
+
   for i = 1, 10 do
     local key = i % 10
     hl.bind(mod .. " + " .. key, hl.dsp.focus({ workspace = i, on_current_monitor = true }))
