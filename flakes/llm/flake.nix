@@ -71,7 +71,9 @@
       serve-gemma31 = mkServer {
         name = "gemma31";
         backend = llama-vulkan;
-        extraArgs = "--device Vulkan0";
+        # Each SWA checkpoint is ~800 MiB of host RAM here, so the default of 32 allows 25 GiB.
+        # 12 is ~9.4 GiB, about what 32 come to for serve-gemma (~300 MiB each).
+        extraArgs = "--device Vulkan0 --ctx-checkpoints 12";
         port = 8081;
         ctxSize = 32768;
         parallel = 1;
