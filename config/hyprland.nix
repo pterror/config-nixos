@@ -56,6 +56,7 @@ let
     }
   }/bin/rgb-toggle";
   vtuber = config.services.vtuber;
+  lens = pkgs.replaceVars ./hyprland-lens.lua { shader = ./hyprland-lens.frag; };
 in
 ''
   -- Commands are JSON-quoted by Nix, which also provides valid Lua strings.
@@ -201,6 +202,8 @@ in
     cinema_file:close()
     dofile(cinema_adapter)
   end
+
+  dofile(${builtins.toJSON "${lens}"})
 
   for i = 1, 10 do
     local key = i % 10
