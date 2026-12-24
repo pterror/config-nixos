@@ -1,0 +1,324 @@
+diff --git a/meta/generateLuaStubs.py b/meta/generateLuaStubs.py
+index f157a6e..95b0802 100644
+--- a/meta/generateLuaStubs.py
++++ b/meta/generateLuaStubs.py
+@@ -563,6 +563,8 @@ def generate_stub(root: Path) -> str:
+         "hl.version": "fun(): string",
+         "hl.clear_crashed_lockscreen": "fun(): nil",
+         "hl.exec_scheduled_prop_refresh_immediately": "fun(): nil",
++        "hl.set_screen_shader_uniforms": "fun(values: table<string, number|number[]>): nil",
++        "hl.get_screen_shader_uniforms_age": "fun(): number|nil",
+         "hl.unbind": "fun(key: string): nil"
+     }
+     api_signatures.update(query_overrides)
+diff --git a/src/config/lua/ConfigManager.cpp b/src/config/lua/ConfigManager.cpp
+index e062db2..4c71835 100644
+--- a/src/config/lua/ConfigManager.cpp
++++ b/src/config/lua/ConfigManager.cpp
+@@ -35,6 +35,7 @@
+ #include "../../layout/space/Space.hpp"
+ #include "../../layout/supplementary/WorkspaceAlgoMatcher.hpp"
+ #include "../../render/Renderer.hpp"
++#include "../../render/ScreenShaderUniforms.hpp"
+ #include "../../errorOverlay/Overlay.hpp"
+ #include "../../xwayland/XWayland.hpp"
+ #include "../../plugins/PluginSystem.hpp"
+@@ -686,6 +687,7 @@ void CConfigManager::reload() {
+     m_deviceConfigs.clear();
+     m_registeredPlugins.clear();
+     m_eventHandler->clearEvents();
++    Render::screenShaderUniforms()->clear();
+ 
+     if (Keybinds::mgr())
+         Keybinds::mgr()->clearBinds();
+diff --git a/src/config/lua/bindings/LuaBindingsToplevel.cpp b/src/config/lua/bindings/LuaBindingsToplevel.cpp
+index c925998..d85ff67 100644
+--- a/src/config/lua/bindings/LuaBindingsToplevel.cpp
++++ b/src/config/lua/bindings/LuaBindingsToplevel.cpp
+@@ -15,6 +15,7 @@
+ #include "../../../keybinds/Manager.hpp"
+ #include "../../../keybinds/Resolver.hpp"
+ #include "../../../helpers/string/StringUtils.hpp"
++#include "../../../render/ScreenShaderUniforms.hpp"
+ 
+ #include <hyprutils/string/Numeric.hpp>
+ #include <hyprutils/string/String.hpp>
+@@ -467,6 +468,50 @@ static int hlExecuteScheduledRefreshImmediately(lua_State* L) {
+     return Supplementary::refresher()->executeScheduledRefreshImmediately();
+ }
+ 
++static int hlSetScreenShaderUniforms(lua_State* L) {
++    luaL_checktype(L, 1, LUA_TTABLE);
++
++    Render::CScreenShaderUniforms::Values values;
++
++    lua_pushnil(L);
++    while (lua_next(L, 1)) {
++        // lua_tostring would convert a number in place, which confuses lua_next
++        if (lua_type(L, -2) != LUA_TSTRING)
++            return Internal::configError(L, "hl.set_screen_shader_uniforms: names must be strings");
++
++        const std::string  NAME = lua_tostring(L, -2);
++        std::vector<float> value;
++
++        if (lua_isnumber(L, -1))
++            value.emplace_back(lua_tonumber(L, -1));
++        else if (lua_istable(L, -1) && lua_rawlen(L, -1) >= 1 && lua_rawlen(L, -1) <= 4) {
++            for (size_t i = 1; i <= lua_rawlen(L, -1); ++i) {
++                lua_rawgeti(L, -1, i);
++                const bool OK = lua_isnumber(L, -1);
++                value.emplace_back(lua_tonumber(L, -1));
++                lua_pop(L, 1);
++                if (!OK)
++                    return Internal::configError(L, std::format("hl.set_screen_shader_uniforms: {}: expected numbers", NAME));
++            }
++        } else
++            return Internal::configError(L, std::format("hl.set_screen_shader_uniforms: {}: expected a number or a table of 1 to 4 numbers", NAME));
++
++        values.emplace(NAME, std::move(value));
++        lua_pop(L, 1);
++    }
++
++    Render::screenShaderUniforms()->set(values);
++    return 0;
++}
++
++static int hlGetScreenShaderUniformsAge(lua_State* L) {
++    if (const auto AGE = Render::screenShaderUniforms()->age(); AGE)
++        lua_pushnumber(L, *AGE);
++    else
++        lua_pushnil(L);
++    return 1;
++}
++
+ void Internal::registerToplevelBindings(lua_State* L, CConfigManager* mgr) {
+     Internal::setMgrFn(L, mgr, "on", hlOn);
+     Internal::setMgrFn(L, mgr, "bind", hlBind);
+@@ -482,6 +527,9 @@ void Internal::registerToplevelBindings(lua_State* L, CConfigManager* mgr) {
+ 
+     Internal::setFn(L, "exec_scheduled_prop_refresh_immediately", hlExecuteScheduledRefreshImmediately);
+ 
++    Internal::setFn(L, "set_screen_shader_uniforms", hlSetScreenShaderUniforms);
++    Internal::setFn(L, "get_screen_shader_uniforms_age", hlGetScreenShaderUniformsAge);
++
+     Internal::setFn(L, "unbind", hlUnbind);
+ 
+     Internal::setFn(L, "is_key_down", hlIsKeyDown);
+diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
+index ef8741d..dc7f735 100644
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -46,6 +46,7 @@
+ #include "pass/ClearPassElement.hpp"
+ #include "GLRenderer.hpp"
+ #include "Shader.hpp"
++#include "ScreenShaderUniforms.hpp"
+ #include "AsyncResourceGatherer.hpp"
+ #include <ranges>
+ #include <algorithm>
+@@ -1023,6 +1024,7 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+     static auto PDT = CConfigValue<Config::INTEGER>("debug:damage_tracking");
+ 
+     m_finalScreenShader->destroy();
++    screenShaderUniforms()->onProgramChanged(0);
+ 
+     if (path.empty() || path == STRVAL_EMPTY)
+         return;
+@@ -1057,6 +1059,8 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+         return;
+     }
+ 
++    screenShaderUniforms()->onProgramChanged(m_finalScreenShader->program());
++
+     if (m_finalScreenShader->getUniformLocation(SHADER_TIME) != -1)
+         m_finalScreenShader->setInitialTime(preciseSeconds(g_pHyprRenderer->m_globalTimer));
+ 
+@@ -1077,6 +1081,7 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+     if (!g_pHyprRenderer->m_crashingInProgress)
+         uniformRequireNoDamage(SHADER_TIME, "time");
+ 
++    uniformRequireNoDamage(SHADER_UNIFORMS_AGE, "uniforms_age");
+     uniformRequireNoDamage(SHADER_POINTER, "pointer_position");
+     uniformRequireNoDamage(SHADER_POINTER_PRESSED_POSITIONS, "pointer_pressed_positions");
+     uniformRequireNoDamage(SHADER_POINTER_PRESSED_TIMES, "pointer_pressed_times");
+@@ -1370,6 +1375,9 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
+     else
+         shader->setUniformFloat(SHADER_TIME, 0.f);
+ 
++    if (shader == m_finalScreenShader)
++        screenShaderUniforms()->apply();
++
+     shader->setUniformInt(SHADER_WL_OUTPUT, m_renderData.pMonitor->m_id);
+     shader->setUniformFloat2(SHADER_FULL_SIZE, m_renderData.pMonitor->m_transformedSize.x, m_renderData.pMonitor->m_transformedSize.y);
+     shader->setUniformFloat(SHADER_POINTER_INACTIVE_TIMEOUT, *PCURSORTIMEOUT);
+@@ -1380,6 +1388,8 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
+     shader->setUniformFloat(SHADER_POINTER_SIZE, Pointer::Cursor::mgr()->getScaledSize());
+ 
+     if (*PDT == 0) {
++        shader->setUniformFloat(SHADER_UNIFORMS_AGE, screenShaderUniforms()->age().value_or(0.F));
++
+         PHLMONITORREF pMonitor = m_renderData.pMonitor;
+         Vector2D      p        = ((Pointer::mgr()->untransformedPosition() - pMonitor->m_position) * pMonitor->m_scale);
+         shader->setUniformFloat2(SHADER_POINTER, p.x / pMonitor->m_transformedSize.x, p.y / pMonitor->m_transformedSize.y);
+diff --git a/src/render/ScreenShaderUniforms.cpp b/src/render/ScreenShaderUniforms.cpp
+new file mode 100644
+index 0000000..210408f
+--- /dev/null
++++ b/src/render/ScreenShaderUniforms.cpp
+@@ -0,0 +1,88 @@
++#include "ScreenShaderUniforms.hpp"
++#include "Renderer.hpp"
++#include "../state/MonitorState.hpp"
++
++#include <algorithm>
++#include <array>
++#include <chrono>
++
++using namespace Render;
++
++UP<CScreenShaderUniforms>& Render::screenShaderUniforms() {
++    static UP<CScreenShaderUniforms> p = makeUnique<CScreenShaderUniforms>();
++    return p;
++}
++
++void CScreenShaderUniforms::set(const Values& values) {
++    for (const auto& [name, value] : values) {
++        m_values.insert_or_assign(name, value);
++    }
++
++    m_setAt = Time::steadyNow();
++
++    if (std::ranges::none_of(values, [this](const auto& e) { return m_locations.contains(e.first); }))
++        return;
++
++    m_applied = false;
++
++    for (auto const& m : State::monitorState()->monitors()) {
++        if (m)
++            g_pHyprRenderer->damageMonitor(m);
++    }
++}
++
++void CScreenShaderUniforms::clear() {
++    m_values.clear();
++    m_setAt.reset();
++}
++
++std::optional<float> CScreenShaderUniforms::age() const {
++    if (!m_setAt)
++        return std::nullopt;
++
++    return std::chrono::duration<float>(Time::steadyNow() - *m_setAt).count();
++}
++
++void CScreenShaderUniforms::onProgramChanged(GLuint program) {
++    m_locations.clear();
++    m_applied = false;
++
++    if (program == 0)
++        return;
++
++    GLint count = 0;
++    glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
++
++    for (GLint i = 0; i < count; ++i) {
++        std::array<GLchar, 256> name = {};
++        GLint                   size = 0;
++        GLenum                  type = 0;
++        glGetActiveUniform(program, i, name.size(), nullptr, &size, &type, name.data());
++
++        // others can't take the values
++        if (type == GL_FLOAT || type == GL_FLOAT_VEC2 || type == GL_FLOAT_VEC3 || type == GL_FLOAT_VEC4)
++            m_locations.emplace(name.data(), glGetUniformLocation(program, name.data()));
++    }
++}
++
++void CScreenShaderUniforms::apply() {
++    if (m_applied)
++        return;
++
++    m_applied = true;
++
++    for (const auto& [name, location] : m_locations) {
++        const auto IT = m_values.find(name);
++        if (IT == m_values.end())
++            continue;
++
++        const auto& VALUE = IT->second;
++        switch (VALUE.size()) {
++            case 1: glUniform1fv(location, 1, VALUE.data()); break;
++            case 2: glUniform2fv(location, 1, VALUE.data()); break;
++            case 3: glUniform3fv(location, 1, VALUE.data()); break;
++            case 4: glUniform4fv(location, 1, VALUE.data()); break;
++            default: break;
++        }
++    }
++}
+diff --git a/src/render/ScreenShaderUniforms.hpp b/src/render/ScreenShaderUniforms.hpp
+new file mode 100644
+index 0000000..fb08bc2
+--- /dev/null
++++ b/src/render/ScreenShaderUniforms.hpp
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <GLES3/gl32.h>
++#include <optional>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++#include "../helpers/memory/Memory.hpp"
++#include "../helpers/time/Time.hpp"
++
++namespace Render {
++    // Values the config gives the screen shader. They stay until clear(), whichever shader is loaded.
++    class CScreenShaderUniforms {
++      public:
++        using Values = std::unordered_map<std::string, std::vector<float>>; // 1 to 4 components each
++
++        // Adds to and replaces the current values, and restarts the age.
++        void                 set(const Values& values);
++        void                 clear();
++
++        // Seconds since the last set(), if any.
++        std::optional<float> age() const;
++
++        // To be called with the GL context current. 0 is no program.
++        void onProgramChanged(GLuint program);
++        // To be called with the program in use.
++        void apply();
++
++      private:
++        Values                                 m_values;
++        std::optional<Time::steady_tp>         m_setAt;
++        std::unordered_map<std::string, GLint> m_locations; // of the uniforms the current program has
++        bool                                   m_applied = true;
++    };
++
++    UP<CScreenShaderUniforms>& screenShaderUniforms();
++}
+diff --git a/src/render/Shader.cpp b/src/render/Shader.cpp
+index 8c83b40..a0a8aec 100644
+--- a/src/render/Shader.cpp
++++ b/src/render/Shader.cpp
+@@ -202,6 +202,7 @@ void CShader::getUniformLocations() {
+     m_uniformLocations[SHADER_ANGLE2]                      = getUniform("angle2");
+     m_uniformLocations[SHADER_GRADIENT_LERP]               = getUniform("gradientLerp");
+     m_uniformLocations[SHADER_TIME]                        = getUniform("time");
++    m_uniformLocations[SHADER_UNIFORMS_AGE]                = getUniform("uniforms_age");
+     m_uniformLocations[SHADER_DISTORT]                     = getUniform("distort");
+     m_uniformLocations[SHADER_WL_OUTPUT]                   = getUniform("wl_output");
+     m_uniformLocations[SHADER_CONTRAST]                    = getUniform("contrast");
+diff --git a/src/render/Shader.hpp b/src/render/Shader.hpp
+index ff2259f..a164bd2 100644
+--- a/src/render/Shader.hpp
++++ b/src/render/Shader.hpp
+@@ -56,6 +56,7 @@ enum eShaderUniform : uint8_t {
+     SHADER_ANGLE2,
+     SHADER_GRADIENT_LERP,
+     SHADER_TIME,
++    SHADER_UNIFORMS_AGE,
+     SHADER_DISTORT,
+     SHADER_WL_OUTPUT,
+     SHADER_CONTRAST,

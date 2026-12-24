@@ -383,6 +383,21 @@ in
       # from add/remove messages right away), never a request it hasn't
       # applied yet; modal follows the client's property while the client
       # owns it.
+      #
+      # screen-shader-time: a screen shader's `time` starts at 0 when it is
+      # compiled and stays exact. Upstream drops the fraction of the starting
+      # second, so a shader begins up to a second in, and subtracts 32-bit floats
+      # of seconds since Hyprland started, which move in steps of 62.5 ms after
+      # six days.
+      #
+      # screen-shader-uniforms: hl.set_screen_shader_uniforms({ name = number or
+      # { 1 to 4 numbers } }) gives a screen shader its float and vec uniforms
+      # without loading it again, for config/hyprland-lens.lua. Values stay until
+      # the config is reloaded, whichever shader is loaded; names it doesn't have
+      # are ignored. The shader's `uniforms_age`, and
+      # hl.get_screen_shader_uniforms_age() in Lua, are the seconds since the last
+      # call, so that both can follow the same motion. `uniforms_age` needs
+      # debug.damage_tracking = 0, as `time` does.
       package =
         (pkgs.hyprland.override {
           aquamarine = pkgs.aquamarine.overrideAttrs (old: {
@@ -397,6 +412,8 @@ in
               ./patches/hyprland-window-composited.patch
               ./patches/hyprland-hidden-window-capture.patch
               ./patches/hyprland-transient-modal-props.patch
+              ./patches/hyprland-screen-shader-time.patch
+              ./patches/hyprland-screen-shader-uniforms.patch
             ];
           });
     };

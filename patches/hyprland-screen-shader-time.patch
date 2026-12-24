@@ -1,0 +1,70 @@
+diff --git a/src/render/OpenGL.cpp b/src/render/OpenGL.cpp
+index cb2801c..ef8741d 100644
+--- a/src/render/OpenGL.cpp
++++ b/src/render/OpenGL.cpp
+@@ -1014,6 +1014,10 @@ bool CHyprOpenGLImpl::initShaders(const std::string& path) {
+     return true;
+ }
+ 
++static double preciseSeconds(const CTimer& timer) {
++    return std::chrono::duration<double>(Time::steadyNow() - timer.chrono()).count();
++}
++
+ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+ 
+     static auto PDT = CConfigValue<Config::INTEGER>("debug:damage_tracking");
+@@ -1054,7 +1058,7 @@ void CHyprOpenGLImpl::applyScreenShader(const std::string& path) {
+     }
+ 
+     if (m_finalScreenShader->getUniformLocation(SHADER_TIME) != -1)
+-        m_finalScreenShader->setInitialTime(g_pHyprRenderer->m_globalTimer.getSeconds());
++        m_finalScreenShader->setInitialTime(preciseSeconds(g_pHyprRenderer->m_globalTimer));
+ 
+     static auto uniformRequireNoDamage = [this](eShaderUniform uniform, const std::string& name) {
+         if (*PDT == 0)
+@@ -1362,7 +1366,7 @@ WP<CShader> CHyprOpenGLImpl::renderScreenShaderInternal(CRenderContext& ctx) {
+     shader = useShader(shader);
+ 
+     if (*PDT == 0 || g_pHyprRenderer->m_crashingInProgress)
+-        shader->setUniformFloat(SHADER_TIME, g_pHyprRenderer->m_globalTimer.getSeconds() - shader->getInitialTime());
++        shader->setUniformFloat(SHADER_TIME, preciseSeconds(g_pHyprRenderer->m_globalTimer) - shader->getInitialTime());
+     else
+         shader->setUniformFloat(SHADER_TIME, 0.f);
+ 
+diff --git a/src/render/Shader.cpp b/src/render/Shader.cpp
+index 5a49d13..8c83b40 100644
+--- a/src/render/Shader.cpp
++++ b/src/render/Shader.cpp
+@@ -523,10 +523,10 @@ GLuint CShader::program() const {
+     return m_program;
+ }
+ 
+-int CShader::getInitialTime() const {
++double CShader::getInitialTime() const {
+     return m_initialTime;
+ }
+ 
+-void CShader::setInitialTime(int time) {
++void CShader::setInitialTime(double time) {
+     m_initialTime = time;
+ }
+diff --git a/src/render/Shader.hpp b/src/render/Shader.hpp
+index 1d8feb9..ff2259f 100644
+--- a/src/render/Shader.hpp
++++ b/src/render/Shader.hpp
+@@ -181,12 +181,12 @@ class CShader {
+     void   destroy();
+     GLuint program() const;
+     GLint  getUniformLocation(eShaderUniform location) const;
+-    int    getInitialTime() const;
+-    void   setInitialTime(int time);
++    double getInitialTime() const;
++    void   setInitialTime(double time);
+ 
+   private:
+     GLuint                         m_program     = 0;
+-    float                          m_initialTime = 0;
++    double                         m_initialTime = 0;
+     std::array<GLint, SHADER_LAST> m_uniformLocations;
+ 
+     struct SUniformMatrix3Data {
