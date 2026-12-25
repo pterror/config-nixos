@@ -414,6 +414,9 @@ in
               ./patches/hyprland-transient-modal-props.patch
               ./patches/hyprland-screen-shader-time.patch
               ./patches/hyprland-screen-shader-uniforms.patch
+              # Off until tried on real mice and keyboards. Must stay last: it is based on the patches above.
+              # Source: ~/git/hyprland-multipointer, branch multipointer.
+              # ./patches/hyprland-multipointer.patch
             ];
           });
     };
