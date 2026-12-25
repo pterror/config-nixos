@@ -465,6 +465,11 @@ in
   services.pipewire.extraConfig.pipewire."10-hesuvi" =
     import ./config/pipewire-hesuvi.nix {};
 
+  # Never delete files from /tmp by age: Claude sessions keep work there. This
+  # wins over systemd's own 10-day rule for /tmp because 00-nixos.conf sorts
+  # before tmp.conf, and the first rule for a path applies.
+  systemd.tmpfiles.rules = [ "q /tmp 1777 root root -" ];
+
   systemd.packages = with pkgs; [ lact ];
   systemd.services.lactd.wantedBy = [ "multi-user.target" ];
   # In the input group instead of the user, whose every program could then read
