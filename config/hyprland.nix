@@ -160,6 +160,7 @@ in
   hl.bind("Print", screenshot)
   hl.bind(mod .. " + SHIFT + S", screenshot)
   hl.bind(mod .. " + Tab", hl.dsp.global("quickshell:workspaces_overview:toggle"))
+  hl.bind(mod .. " + comma", hl.dsp.global("quickshell:settings:open"))
   hl.bind(mod .. " + L", hl.dsp.global("quickshell:wlogout:toggle"))
   hl.bind(mod .. " + SHIFT + M", hl.dsp.global("quickshell:motion:toggle_reduced_motion"))
   hl.bind(mod .. " + grave", hl.dsp.global("quickshell:info_osd:hold"))
