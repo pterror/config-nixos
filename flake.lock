@@ -831,11 +831,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1762826599,
-        "narHash": "sha256-RTqQjp+OuAUi1EZ8U0R3xTpJ/FkFEjXeMYREOmGDePk=",
+        "lastModified": 1798203161,
+        "narHash": "sha256-KGb5xXqrbbxpIjCxRIOWfxgBDnGNiCoF2oXiPF9wo9E=",
         "ref": "refs/heads/master",
-        "rev": "8e9c5fc09bcd318a681ab7897fab0269362ca324",
-        "revCount": 64,
+        "rev": "dcbe0f63cd0a8a3030fb0da00bd811240b49d343",
+        "revCount": 88,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/pterror/qti"
