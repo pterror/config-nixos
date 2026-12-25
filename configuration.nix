@@ -482,6 +482,7 @@ in
       htop
       bat
       lact
+      (pkgs.callPackage ./config/cinema {})
       (pkgs.callPackage ./modules/claude-code.nix {})
       (pkgs.callPackage ./modules/codex.nix {})
       (pkgs.callPackage ./modules/wfhelper.nix {})

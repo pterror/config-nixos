@@ -57,6 +57,9 @@ let
   }/bin/rgb-toggle";
   vtuber = config.services.vtuber;
   lens = pkgs.replaceVars ./hyprland-lens.lua { shader = ./hyprland-lens.frag; };
+  cinema = pkgs.replaceVars ./cinema/hyprland.lua {
+    cinema = "${pkgs.callPackage ./cinema { }}/bin/cinema";
+  };
 in
 ''
   -- Commands are JSON-quoted by Nix, which also provides valid Lua strings.
@@ -195,13 +198,8 @@ in
   hl.bind(mod .. " + mouse_down", hl.dsp.focus({ workspace = "e+1" }))
   hl.bind(mod .. " + mouse_up", hl.dsp.focus({ workspace = "e-1" }))
 
-  -- Cinema replaces the workspace wheel bindings when its adapter is installed.
-  local cinema_adapter = os.getenv("HOME") .. "/.local/share/cinema/hyprland.lua"
-  local cinema_file = io.open(cinema_adapter, "r")
-  if cinema_file then
-    cinema_file:close()
-    dofile(cinema_adapter)
-  end
+  -- Cinema replaces the workspace wheel bindings.
+  dofile(${builtins.toJSON "${cinema}"})
 
   dofile(${builtins.toJSON "${lens}"})
 
