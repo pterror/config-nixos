@@ -464,6 +464,19 @@ in
 
   systemd.packages = with pkgs; [ lact ];
   systemd.services.lactd.wantedBy = [ "multi-user.target" ];
+  # In the input group instead of the user, whose every program could then read
+  # every key. The script comes from the store for the same reason: those
+  # programs could edit it in the home folder.
+  systemd.services.keysounds = {
+    wantedBy = [ "multi-user.target" ];
+    environment.LD_LIBRARY_PATH = lib.makeLibraryPath [ pkgs.libpulseaudio ];
+    serviceConfig = {
+      ExecStart = "${pkgs.luajit}/bin/luajit ${./config/keysounds.lua}";
+      User = "me"; # owns the PipeWire socket
+      SupplementaryGroups = [ "input" ];
+      Restart = "on-failure";
+    };
+  };
   environment.systemPackages =
     with pkgs;
     [
