@@ -129,7 +129,11 @@ let
       # `ddcutil --display N` invocation instead re-scans *all* buses via
       # ddc_detect_all_displays, so per-display calls multiply I2C traffic
       # by the display count.
-      if ! detected=$(ddcutil detect --brief); then
+      #
+      # From three displays on, detect checks all of them at the same time,
+      # one thread each (ddcutil 3.0.2, ddc_async_scan). The threshold keeps it
+      # to one after the other, for the same reason as the writes below.
+      if ! detected=$(ddcutil detect --brief --ddc-checks-async-min 99); then
         echo "ddcutil detect failed" >&2
         exit 1
       fi
