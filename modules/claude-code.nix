@@ -11,6 +11,7 @@
   bubblewrap,
   procps,
   socat,
+  wl-clipboard,
   glibc,
 }:
 stdenv.mkDerivation (finalAttrs: {
@@ -49,6 +50,8 @@ stdenv.mkDerivation (finalAttrs: {
           ++ lib.optionals stdenv.hostPlatform.isLinux [
             bubblewrap
             socat
+            # Claude Code runs wl-paste and wl-copy for pasting images and copying.
+            wl-clipboard
           ]
         )
       }
