@@ -160,6 +160,15 @@ in
   hl.bind("Print", screenshot)
   hl.bind(mod .. " + SHIFT + S", screenshot)
   hl.bind(mod .. " + Tab", hl.dsp.global("quickshell:workspaces_overview:toggle"))
+  hl.bind("ALT + Tab", hl.dsp.global("quickshell:window_switcher:next"))
+  hl.bind("ALT + SHIFT + Tab", hl.dsp.global("quickshell:window_switcher:previous"))
+  hl.bind("ALT + Escape", hl.dsp.global("quickshell:window_switcher:cancel"), { non_consuming = true })
+  -- Key codes, for the left and right Alt: a bind by name doesn't fire while Tab is still down.
+  for _, key in ipairs({ "code:64", "code:108" }) do
+    hl.bind("ALT + " .. key, hl.dsp.global("quickshell:window_switcher:accept"), {
+      release = true, transparent = true, non_consuming = true, ignore_mods = true,
+    })
+  end
   hl.bind(mod .. " + comma", hl.dsp.global("quickshell:settings:open"))
   hl.bind(mod .. " + L", hl.dsp.global("quickshell:wlogout:toggle"))
   hl.bind(mod .. " + SHIFT + M", hl.dsp.global("quickshell:motion:toggle_reduced_motion"))
