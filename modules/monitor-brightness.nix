@@ -98,10 +98,13 @@ let
            }')
       fi
 
-      # Created by tmpfiles as 1777; umask 000 keeps the files group-writable
-      # so root timer runs and ad-hoc user runs share one view of state.
-      # Split state would reintroduce exactly the drift this cache prevents.
-      umask 000
+      # Created by tmpfiles as setgid i2c; umask 002 keeps the files
+      # group-writable, so root timer runs and ad-hoc user runs share one
+      # view of state. Split state would reintroduce exactly the drift this
+      # cache prevents. Not sticky and world-writable like /tmp: with
+      # fs.protected_regular set, not even root may open another user's
+      # file there for writing.
+      umask 002
       mkdir -p "$cachedir"
 
       # Only one run at a time. The timer tick, hypridle's on-resume, the
@@ -113,6 +116,12 @@ let
       if ! flock -w 15 9; then
         echo "another run holds the lock, skipping" >&2
         exit 0
+      fi
+
+      # Dropped up front, so that a panel this run can't reach isn't taken
+      # for up to date by a later one.
+      if [ "$force" = 1 ]; then
+        rm -f "$cachedir"/*
       fi
 
       # One detect for the whole run, capturing the I2C bus number. Writes
@@ -159,6 +168,14 @@ let
                --sleep-multiplier ${toString cfg.sleepMultiplier} \
                setvcp 10 "$target" 2>/dev/null; then
             echo "$target" > "$cachefile"
+            return 0
+          fi
+          # Some panels don't answer while the compositor has them off. That
+          # is no failure: the cache is untouched, so the run on wake or the
+          # next tick sets them. Still tried first, because others do answer
+          # and then come back on at the right brightness.
+          if [ "$(cat "/sys/class/drm/$conn/dpms" 2>/dev/null)" = Off ]; then
+            echo "bus $bus ($conn): off, leaving it for later" >&2
             return 0
           fi
           sleep 1
@@ -317,7 +334,7 @@ in
   config = lib.mkIf cfg.enable {
     hardware.i2c.enable = true;
 
-    systemd.tmpfiles.rules = [ "d /run/monitor-brightness 1777 root root -" ];
+    systemd.tmpfiles.rules = [ "d /run/monitor-brightness 2775 root i2c -" ];
 
     users.users.${cfg.user}.extraGroups = [ "i2c" ];
 
